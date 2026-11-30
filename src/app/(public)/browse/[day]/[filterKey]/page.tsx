@@ -32,7 +32,7 @@ export function generateMetadata(): Metadata {
       title: "After-school & holiday activities in Greenwich",
       description: directoryDescription,
       url: "/",
-      image: "/directory-share-v3.png",
+      image: "/directory-share-v4.png",
       alt: `${org} Student services directory`,
       org,
     }),

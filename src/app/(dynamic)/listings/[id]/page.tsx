@@ -43,7 +43,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title: listing.name,
       description,
       url: canonical,
-      image: `${canonical}/opengraph-image?v=3`,
+      image: `${canonical}/opengraph-image?v=4`,
       alt: `${listing.name} in the ${org} directory`,
       org,
     }),

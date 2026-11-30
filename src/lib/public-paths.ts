@@ -3,7 +3,7 @@ const listingPath = /^\/listings\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export const SESSION_COOKIE = "ssd_session";
 
 /** Bump whenever static artwork bytes in `public/` are replaced so 1-year browser caches bust cleanly. */
-export const STATIC_ARTWORK_VERSION = "3";
+export const STATIC_ARTWORK_VERSION = "4";
 
 /** Upper bound on category IDs eligible for per-filter ISR entries; larger IDs stay dynamic. */
 export const MAX_ISR_CATEGORY_ID = 50;
