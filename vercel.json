@@ -1,0 +1,15 @@
+{
+  "regions": ["syd1"],
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/school-years",
+      "schedule": "0 2 * * *"
+    }
+  ]
+}

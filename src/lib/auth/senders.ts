@@ -1,0 +1,260 @@
+import { testHooksEnabled } from "@/lib/clock";
+import { isProduction, type Env } from "@/lib/config";
+import { AppError } from "@/lib/errors";
+
+export interface MagicLinkMessage {
+  to: string;
+  url: string;
+  expiresAt: Date;
+}
+
+export type SendResult = Record<string, never>;
+
+/** One interface for every way of delivering a sign-in link. */
+export interface MagicLinkSender {
+  readonly name: string;
+  send(message: MagicLinkMessage): Promise<SendResult>;
+}
+
+/** Development default: write the link to the server log. */
+export function consoleSender(log: (line: string) => void = console.info): MagicLinkSender {
+  return {
+    name: "console",
+    async send({ to, url, expiresAt }) {
+      log(`[magic-link] to=${to} expires=${expiresAt.toISOString()} url=${url}`);
+      return {};
+    },
+  };
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function magicLinkEmailBodies(url: string, orgName: string): { subject: string; text: string; html: string } {
+  const subject = `Your sign-in link for the ${orgName} Student Services Directory`;
+  const text = [
+    `Sign in to the ${orgName} Student Services Directory:`,
+    "",
+    url,
+    "",
+    "This link works once and expires in 15 minutes.",
+    "If you did not request this email, you can ignore it.",
+  ].join("\n");
+  const safeOrg = escapeHtml(orgName);
+  const safeUrl = escapeHtml(url);
+  const crestUrl = escapeHtml(new URL("/pc-email-logo.png?v=3", url).href);
+  // Match the directory masthead and paper palette with inline styles for email clients.
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+  </head>
+  <body style="margin: 0; padding: 0; background: #eee8d7;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#eee8d7">
+      <tr>
+        <td align="center" style="padding: 24px 12px;">
+          <!--[if mso]><table role="presentation" width="560" cellspacing="0" cellpadding="0" border="0"><tr><td><![endif]-->
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 560px; font-family: Arial, sans-serif; color: #172033;">
+            <tr>
+              <td bgcolor="#0f326b" style="padding: 20px 24px; border-bottom: 5px solid #ffce58;">
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td width="58" valign="middle" style="padding-right: 14px;">
+                      <img src="${crestUrl}" width="58" height="58" alt="" style="display: block; border: 0;">
+                    </td>
+                    <td valign="middle">
+                      <p style="margin: 0 0 4px; color: #ffffff; font-size: 13px; font-weight: bold; line-height: 1.3;">${safeOrg}</p>
+                      <p style="margin: 0; color: #ffce58; font-family: 'Arial Narrow', Arial, sans-serif; font-size: 22px; font-weight: bold; line-height: 1.1; text-transform: uppercase;">Student Services Directory</p>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td bgcolor="#faf6e8" style="padding: 26px 24px 24px; border: 1px solid #ddd3b9; border-top: 0;">
+                <h1 style="margin: 0 0 10px; font-family: Georgia, serif; font-size: 30px; line-height: 1.15; color: #172033;">Sign in to the directory</h1>
+                <p style="margin: 0 0 20px; font-size: 16px; line-height: 1.5;">This link works once and expires in 15 minutes.</p>
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td bgcolor="#16448c" style="border-radius: 8px; mso-padding-alt: 12px 24px;">
+                      <a href="${safeUrl}" style="display: inline-block; padding: 12px 24px; mso-padding-alt: 0; border-radius: 8px; color: #ffffff; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; line-height: 22px; text-decoration: none;">Sign in</a>
+                    </td>
+                  </tr>
+                </table>
+                <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #ddd3b9; color: #4b5870; font-size: 14px; line-height: 1.5;">
+                  <p style="margin: 0 0 6px;">If the button doesn&rsquo;t work, copy and paste this link into your browser.</p>
+                  <p style="margin: 0 0 16px; word-break: break-all;"><a href="${safeUrl}" style="color: #16448c; text-decoration: underline; word-break: break-all;">${safeUrl}</a></p>
+                  <p style="margin: 0;">If you didn&rsquo;t ask for this link, you can ignore this email.</p>
+                </div>
+              </td>
+            </tr>
+          </table>
+          <!--[if mso]></td></tr></table><![endif]-->
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+  return { subject, text, html };
+}
+
+export const RESEND_API_URL = "https://api.resend.com/emails";
+export const RESEND_TIMEOUT_MS = 10_000;
+
+/**
+ * Resend free-tier sender (100 emails/day, 3,000/month).
+ * Requires RESEND_API_KEY and MAGIC_LINK_FROM (e.g.
+ * "Greenwich Public School P&C <noreply@greenwichpnc.org.au>").
+ */
+export function resendSender(
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+): MagicLinkSender {
+  return {
+    name: "resend",
+    async send({ to, url }) {
+      const apiKey = env.RESEND_API_KEY?.trim();
+      const from = env.MAGIC_LINK_FROM?.trim();
+      if (!apiKey) throw new AppError("not_configured", "RESEND_API_KEY is not set.");
+      if (!from) throw new AppError("not_configured", "MAGIC_LINK_FROM is not set.");
+
+      const orgName = env.SITE_ORGANISATION?.trim() || "Greenwich Public School P&C";
+      const { subject, text, html } = magicLinkEmailBodies(url, orgName);
+
+      const response = await fetchFn(RESEND_API_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ from, to: [to], subject, text, html }),
+        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+      });
+
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => "")).slice(0, 300);
+        throw new Error(`Resend failed (${response.status}): ${detail || response.statusText}`);
+      }
+      return {};
+    },
+  };
+}
+
+/**
+ * Seam for an optional Google Workspace Gmail API sender (#8).
+ * Not implemented; Resend free tier is the active email sender.
+ */
+export function gmailSender(): MagicLinkSender {
+  return {
+    name: "gmail",
+    async send() {
+      throw new AppError("not_configured", "The Gmail API sender is not set up yet (#8).");
+    },
+  };
+}
+
+export interface EmailPayload {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export interface EmailTransport {
+  readonly name: string;
+  sendEmail(payload: EmailPayload): Promise<SendResult>;
+}
+
+export function consoleEmailTransport(log: (line: string) => void = console.info): EmailTransport {
+  return {
+    name: "console",
+    async sendEmail({ to, subject, text }) {
+      log(`[email] to=${to} subject=${JSON.stringify(subject)} body=${JSON.stringify(text.slice(0, 200))}`);
+      return {};
+    },
+  };
+}
+
+export function resendEmailTransport(
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+): EmailTransport {
+  return {
+    name: "resend",
+    async sendEmail({ to, subject, text, html }) {
+      const apiKey = env.RESEND_API_KEY?.trim();
+      const from = env.MAGIC_LINK_FROM?.trim();
+      if (!apiKey) throw new AppError("not_configured", "RESEND_API_KEY is not set.");
+      if (!from) throw new AppError("not_configured", "MAGIC_LINK_FROM is not set.");
+
+      const response = await fetchFn(RESEND_API_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ from, to: [to], subject, text, html }),
+        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+      });
+
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => "")).slice(0, 300);
+        throw new Error(`Resend failed (${response.status}): ${detail || response.statusText}`);
+      }
+      return {};
+    },
+  };
+}
+
+function configuredSenderName(env: Env): string {
+  const explicit = env.MAGIC_LINK_SENDER?.trim();
+  const choice = explicit || (env.RESEND_API_KEY?.trim() ? "resend" : "console");
+  if (choice === "console" && (env.VERCEL || (isProduction(env) && !testHooksEnabled(env)))) {
+    throw new AppError("not_configured", "Configure an email sender for this deployment.");
+  }
+  return choice;
+}
+
+export function configuredEmailTransport(env: Env = process.env, fetchFn: typeof fetch = fetch): EmailTransport {
+  const choice = configuredSenderName(env);
+  switch (choice) {
+    case "console":
+      return consoleEmailTransport();
+    case "resend":
+      return resendEmailTransport(env, fetchFn);
+    case "gmail":
+      return {
+        name: "gmail",
+        async sendEmail() {
+          throw new AppError("not_configured", "The Gmail API sender is not set up yet (#8).");
+        },
+      };
+    default:
+      throw new Error(`Unknown MAGIC_LINK_SENDER: ${choice}`);
+  }
+}
+
+/**
+ * The sender chosen by MAGIC_LINK_SENDER. When unset, uses "resend" if
+ * RESEND_API_KEY is configured, otherwise "console" for local development.
+ */
+export function configuredSender(env: Env = process.env, fetchFn: typeof fetch = fetch): MagicLinkSender {
+  const choice = configuredSenderName(env);
+  switch (choice) {
+    case "console":
+      return consoleSender();
+    case "resend":
+      return resendSender(env, fetchFn);
+    case "gmail":
+      return gmailSender();
+    default:
+      throw new Error(`Unknown MAGIC_LINK_SENDER: ${choice}`);
+  }
+}
