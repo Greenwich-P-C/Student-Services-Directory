@@ -177,10 +177,11 @@ export async function issueMagicLinkToken(
       [day],
     );
   });
-  // Housekeeping: drop tokens that expired more than a day ago.
-  await db.query("DELETE FROM auth_tokens WHERE expires_at < $1", [
-    new Date(now.getTime() - 24 * 60 * 60 * 1000),
-  ]);
+  // Housekeeping: drop tokens that expired more than a day ago. The link is
+  // already reserved, so a failure here must not stop it being sent.
+  await db
+    .query("DELETE FROM auth_tokens WHERE expires_at < $1", [new Date(now.getTime() - 24 * 60 * 60 * 1000)])
+    .catch((error: unknown) => console.error("[auth] expired sign-in link cleanup failed:", error));
   return { email, token: bearerFor(secret, email), expiresAt };
 }
 

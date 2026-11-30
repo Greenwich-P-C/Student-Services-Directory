@@ -43,6 +43,7 @@ export const GET = route(async (request: Request) => {
     listings: rows.slice(0, page.limit),
     limit: page.limit,
     offset: page.offset,
-    hasMore: rows.length > page.limit,
+    // Never point past the largest offset the API accepts.
+    hasMore: rows.length > page.limit && page.offset + page.limit <= MAX_OFFSET,
   });
 });

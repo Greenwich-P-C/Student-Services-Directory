@@ -108,12 +108,32 @@ function magicLinkEmailBodies(url: string, orgName: string): { subject: string; 
 export const RESEND_API_URL = "https://api.resend.com/emails";
 export const RESEND_TIMEOUT_MS = 10_000;
 
-/** What a visitor sees when the email provider refuses or can't be reached. */
+/** What a visitor sees when the email provider refuses the send. */
 export const EMAIL_UNAVAILABLE_MESSAGE = "We couldn't send the email just now. Try again in a few minutes.";
+/** What a visitor sees when the provider may or may not have accepted it (timeout, lost response). */
+export const EMAIL_UNCONFIRMED_MESSAGE =
+  "We couldn't confirm the email was sent. Check your inbox, or try again in a few minutes.";
+
+/**
+ * How a failed send ended, in `AppError.details.delivery`: "refused" means the
+ * provider answered and did not send; "unknown" means it may have sent.
+ */
+export type DeliveryOutcome = "refused" | "unknown";
+
+export function deliveryOutcome(error: unknown): DeliveryOutcome | undefined {
+  if (!(error instanceof AppError) || typeof error.details !== "object" || error.details === null) return undefined;
+  const delivery = (error.details as { delivery?: unknown }).delivery;
+  return delivery === "refused" || delivery === "unknown" ? delivery : undefined;
+}
+
+/** Provider error bodies can quote the recipient; keep addresses out of the logs. */
+function redactAddresses(text: string): string {
+  return text.replace(/[^\s"'<>(),;:[\]]+@[^\s"'<>(),;:[\]]+/g, "[address]");
+}
 
 /**
  * POST one email to Resend. A refusal or network failure is logged here with
- * Resend's status and message (never the recipient), then surfaces as a 503
+ * Resend's status and message (addresses redacted), then surfaces as a 503
  * with a safe message, so a misconfigured domain shows up in the logs instead
  * of as an anonymous 500.
  */
@@ -139,14 +159,16 @@ async function postToResend(
       signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
     });
   } catch (error) {
-    console.error("[email] Resend request failed:", error instanceof Error ? error.message : error);
-    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE);
+    // A timeout or dropped connection can follow an accepted send.
+    const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    console.error(`[email] Resend request failed, delivery unknown: ${redactAddresses(reason)}`);
+    throw new AppError("unavailable", EMAIL_UNCONFIRMED_MESSAGE, { delivery: "unknown" });
   }
 
   if (!response.ok) {
-    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    const detail = redactAddresses((await response.text().catch(() => "")).slice(0, 300));
     console.error(`[email] Resend failed (${response.status}): ${detail || response.statusText}`);
-    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE, { provider: "resend", status: response.status });
+    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE, { delivery: "refused" });
   }
 }
 

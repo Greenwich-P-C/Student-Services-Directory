@@ -205,6 +205,32 @@ describe("magic-link tokens", () => {
     expect(sender.sent).toHaveLength(1);
   });
 
+  it("keeps a link valid and counted when delivery is unknown, since the provider may have sent it", async () => {
+    const delivered: MagicLinkMessage[] = [];
+    const timedOut: MagicLinkSender = {
+      name: "timed-out",
+      send: async (m) => {
+        delivered.push(m);
+        throw new AppError("unavailable", "We couldn't confirm the email was sent.", { delivery: "unknown" });
+      },
+    };
+    await expect(requestSignIn(db.pool, { email: "maybe@example.test", sender: timedOut, now: NOW })).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect((await db.pool.query("SELECT COALESCE(sum(links_sent), 0)::int AS n FROM magic_link_quota")).rows[0].n).toBe(1);
+    expect((await completeSignIn(db.pool, tokenFrom(delivered[0]!.url), NOW))?.email).toBe("maybe@example.test");
+  });
+
+  it("withdraws the link when building its URL fails before anything is sent", async () => {
+    const sender = fakeSender();
+    await expect(
+      requestSignIn(db.pool, { email: "nourl@example.test", sender, now: NOW, env: { NODE_ENV: "production" } }),
+    ).rejects.toThrow(/APP_BASE_URL/);
+    expect(sender.sent).toHaveLength(0);
+    expect((await db.pool.query("SELECT count(*)::int AS n FROM auth_tokens")).rows[0].n).toBe(0);
+    expect((await db.pool.query("SELECT COALESCE(sum(links_sent), 0)::int AS n FROM magic_link_quota")).rows[0].n).toBe(0);
+  });
+
   it("caps sign-in links per UTC day across all addresses, and resets the next day", async () => {
     const day = NOW.toISOString().slice(0, 10);
     await db.pool.query("INSERT INTO magic_link_quota (utc_day, links_sent) VALUES ($1, $2)", [
