@@ -45,12 +45,6 @@ branch. Keep Git Fork Protection on. Use an isolated project and synthetic
 database for a rehearsal. Store deployment credentials in Vercel's environment
 settings and keep them out of GitHub Actions.
 
-After merging to `main`, check the connected project's Deployments page for a
-Git-triggered deployment. Confirm it matches the new `main` commit, is Ready,
-and serves the project's production domain. Open the directory and query
-`/api/listings?countOnly=1` on that domain. Expect HTTP 200 with a numeric
-`count` to confirm the deployment can read its database.
-
 | Variable | Purpose |
 | --- | --- |
 | `APP_BASE_URL` | Canonical site origin for the environment. |
@@ -61,8 +55,18 @@ and serves the project's production domain. Open the directory and query
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
-Production migrations may require a coordinated deployment. Check schema
-compatibility before rolling back.
+### Deploy to production
+
+1. Merge a PR into protected `main` once it is up to date, its review
+   conversations are resolved, and both required checks pass.
+   The checks are `Lint, typecheck, test, build` and `End-to-end (Playwright)`.
+2. Vercel deploys the new `main` commit automatically. In the live project's
+   **Deployments** tab, confirm the deployment matches that commit, is
+   **Ready** and **Current**, and serves `greenwichpnc.org.au`.
+3. Open the directory and check that the crest and listing images load. Query
+   `/api/listings?countOnly=1` on the live domain and expect HTTP 200 with a
+   numeric `count`. Check that `/admin` redirects a signed-out visitor to
+   sign-in.
 
 Keep privately managed website artwork in the live database's `site_artwork`
 table. Configure that project's build command as
@@ -71,3 +75,22 @@ requires every artwork file in its set. Rehearsals use the bundled placeholders
 with the default build command.
 When replacing artwork, bump `STATIC_ARTWORK_VERSION` and, if the share
 image changes, rename its file and update its references and redirects.
+
+### Roll back production
+
+1. In the live project's Vercel **Overview**, click **Instant Rollback** on
+   the Production Deployment tile. On Hobby, Vercel offers the previous
+   production deployment.
+2. Check that the selected build can read the current Neon schema. Builds
+   from before migration `0010` require the earlier schema. Instant Rollback
+   switches traffic to an existing build. Handle any database restore
+   separately.
+3. Confirm the dialog lists `greenwichpnc.org.au`. Click **Confirm Rollback**
+   and repeat the live checks above.
+4. Vercel pauses automatic domain assignment after a rollback. When the fix
+   is ready, use **Undo Rollback** to promote the verified deployment and
+   resume automatic assignment.
+
+For a permanent code rollback, open a revert PR. If the revert removes
+`db:apply-artwork`, update the live project's build command before deploying
+the revert. [Vercel Instant Rollback documentation](https://vercel.com/docs/instant-rollback)
