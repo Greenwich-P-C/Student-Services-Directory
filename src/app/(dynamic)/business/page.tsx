@@ -168,7 +168,7 @@ export default async function BusinessPage({
           })}
         </div>
       )}
-      <section className="box stack" aria-labelledby="account-security">
+      <section className="box stack account-security" aria-labelledby="account-security">
         <h2 id="account-security">Signed in elsewhere?</h2>
         <p className="hint">
           If you lost a device or signed in on a shared computer, sign out of this account everywhere. You&rsquo;ll need
