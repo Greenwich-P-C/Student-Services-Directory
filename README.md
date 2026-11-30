@@ -45,6 +45,12 @@ branch. Keep Git Fork Protection on. Use an isolated project and synthetic
 database for a rehearsal. Store deployment credentials in Vercel's environment
 settings and keep them out of GitHub Actions.
 
+After merging to `main`, check the connected project's Deployments page for a
+Git-triggered deployment. Confirm it matches the new `main` commit, is Ready,
+and serves the project's production domain. Open the directory and query
+`/api/listings?countOnly=1` on that domain. Expect HTTP 200 with a numeric
+`count` to confirm the deployment can read its database.
+
 | Variable | Purpose |
 | --- | --- |
 | `APP_BASE_URL` | Canonical site origin for the environment. |
