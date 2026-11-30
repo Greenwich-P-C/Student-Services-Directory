@@ -174,6 +174,13 @@ describe("Resend sender", () => {
     expect(redactForLog("Service Unavailable", to)).toBe("Service Unavailable");
   });
 
+  it("redacts a long unbroken provider body in linear time", () => {
+    const started = performance.now();
+    expect(redactForLog("a".repeat(20_000), "x@example.test")).toBe("a".repeat(300));
+    expect(redactForLog(`${"a".repeat(19_000)}@b`, "x@example.test")).toBe("[address]");
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
   it("reports a timeout as an unknown outcome, since Resend may have sent it", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const fakeFetch = vi.fn<typeof fetch>(async () => {

@@ -137,7 +137,12 @@ export function redactForLog(text: string, recipient: string, maxLength = 300): 
   for (const form of [recipient, JSON.stringify(recipient).slice(1, -1)]) {
     if (form) out = out.replace(new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[address]");
   }
-  return out.replace(/\S*@\S*/g, "[address]").slice(0, maxLength);
+  // One linear pass: any whitespace-delimited run containing "@" goes.
+  return out
+    .split(/(\s+)/)
+    .map((part) => (part.includes("@") ? "[address]" : part))
+    .join("")
+    .slice(0, maxLength);
 }
 
 /**
