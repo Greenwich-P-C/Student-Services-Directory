@@ -1,0 +1,230 @@
+import sharp from "sharp";
+import { describe, expect, it } from "vitest";
+import { hashEmail } from "@/lib/email-hash";
+import { searchPublicListings, getPublicListing } from "@/lib/listings/public";
+import { listOwnListings } from "@/lib/listings/editor";
+import { SEED_PARENTS, seedMissingSynthetic, seedSynthetic } from "@/lib/seed";
+import { setupTestDb } from "./helpers/db";
+import { NOW } from "./helpers/fixtures";
+
+const db = setupTestDb();
+
+async function columns(table: string): Promise<string[]> {
+  const { rows } = await db.pool.query(
+    "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
+    [table],
+  );
+  return rows.map((r) => r.column_name);
+}
+
+describe("schema", () => {
+  it("has every table from #2", async () => {
+    const { rows } = await db.pool.query(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name",
+    );
+    expect(rows.map((r) => r.table_name)).toEqual(
+      expect.arrayContaining([
+        "admins",
+        "allowlist_emails",
+        "auth_tokens",
+        "businesses",
+        "categories",
+        "entitlements",
+        "likes",
+        "listing_revisions",
+        "listings",
+        "sessions",
+      ]),
+    );
+  });
+
+  it("keeps entitlements as their own records with tier and year, and no paid flag on listings", async () => {
+    expect(await columns("entitlements")).toEqual(
+      expect.arrayContaining(["listing_id", "tier", "year", "payment_ref", "confirmed_by", "confirmed_at"]),
+    );
+    for (const table of ["listings", "listing_revisions"]) {
+      expect((await columns(table)).filter((c) => /paid/.test(c))).toEqual([]);
+    }
+  });
+
+  it("stores only an email hash on the allowlist, with no years", async () => {
+    expect(await columns("allowlist_emails")).toEqual(["email_hash"]);
+  });
+
+  it("has no plain email column in parent-facing tables", async () => {
+    for (const table of ["allowlist_emails", "likes", "auth_tokens", "auth_sessions"]) {
+      expect(await columns(table)).not.toContain("email");
+    }
+  });
+
+  it("has no column that could hold a WWCC number, child name, class or phone outside provider contacts", async () => {
+    const { rows } = await db.pool.query(
+      "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'",
+    );
+    const all = rows.map((r) => `${r.table_name}.${r.column_name}`);
+    expect(all.filter((c) => /wwcc/.test(c))).toEqual(["listing_revisions.wwcc_condition_accepted"]);
+    expect(all.filter((c) => /child|class|phone/.test(c))).toEqual(["listing_revisions.contact_phone"]);
+  });
+
+  it("enforces lowercase emails in the database too", async () => {
+    await expect(db.pool.query("INSERT INTO admins (email) VALUES ('Mixed@Example.test')")).rejects.toThrow();
+    // A text email can't be smuggled into the hash column.
+    await expect(
+      db.pool.query("INSERT INTO allowlist_emails (email_hash) VALUES (convert_to('a@example.test', 'UTF8'))"),
+    ).rejects.toThrow();
+  });
+});
+
+describe("prototype seed", () => {
+  it("exercises the acceptance cases", async () => {
+    const { listings } = await seedSynthetic(db.pool, NOW);
+    const all = await searchPublicListings(db.pool, {}, NOW);
+    const visible = all.map((l) => l.name);
+    expect(visible).not.toContain("Lane Cove Theatre Company"); // last year's entitlement only
+    expect(visible).not.toContain("Norths Basketball"); // never approved
+    expect(visible).not.toContain("Australian Girls Choir"); // approved, no entitlement
+    expect(visible).toEqual(
+      expect.arrayContaining([
+        "Greenwich/Wollstonecraft Scout Group",
+        "St Giles Friday Kids",
+        "St Michael's Parish Lane Cove: Catholic Scripture (SRE)",
+        "State Soccer Holiday Camps",
+        "Junior Basketball Academy (The Y)",
+      ]),
+    ); // not-for-profits + both January holiday camps
+    expect(visible.some((n) => /primary ethics/i.test(n))).toBe(false); // owner: do not list
+
+    // Both newly added January 2027 holiday camps appear under the holidays filter for 2026.
+    const holidayNames = (
+      await searchPublicListings(db.pool, { period: "holidays" }, new Date("2026-11-25T00:00:00.000Z"))
+    ).map((l) => l.name);
+    expect(holidayNames).toEqual(
+      expect.arrayContaining([
+        "Australian Sports Camps (ASC)",
+        "Galuwa Recreation Centre",
+        "Junior Basketball Academy (The Y)",
+        "State Soccer Holiday Camps",
+      ]),
+    );
+
+    // Featured only for a paid Premium; the fee-waived Premium is listed, not Featured.
+    expect(all.filter((l) => l.featured).map((l) => [l.name, l.labels.featured])).toEqual([
+      ["Kids! Multi-Sport Academy", "Featured"],
+    ]);
+    expect(all.find((l) => l.name === "Bricks 4 Kidz")).toMatchObject({ featured: false, labels: { featured: null } });
+
+    // No seed listing offers a Thursday walking bus: Kids! runs its bus on
+    // Tuesday and the Scouts meet on Thursday with no bus. The rule itself is
+    // covered by the browse fixtures.
+    const thursdayBus = (await searchPublicListings(db.pool, { weekday: 4, transport: "walking_bus" }, NOW)).map((l) => l.name);
+    expect(thursdayBus).toEqual([]);
+    expect(all.some((l) => l.byAppointment)).toBe(false);
+
+    // Pending Standard -> Premium edit leaves Standard live.
+    const galuwa = (await getPublicListing(db.pool, listings["Galuwa Recreation Centre"]!, NOW))!;
+    expect(galuwa.featured).toBe(false);
+    const galuwaOwn = await listOwnListings(db.pool, "galuwa@owners.example.test");
+    expect(galuwaOwn[0]!.live?.tier).toBe("standard");
+    expect(galuwaOwn[0]!.pending?.tier).toBe("premium");
+
+    const kids = (await getPublicListing(db.pool, listings["Kids! Multi-Sport Academy"]!, NOW))!;
+    expect(kids.likeCount).toBe(3); // parent6 has dropped off the list
+
+    // Filters only match what a flyer actually states: no year levels on the
+    // keyboard flyer, no term/holidays on the Scout flyer.
+    expect((await searchPublicListings(db.pool, { yearLevel: 0 }, NOW)).map((l) => l.name)).not.toContain(
+      "Keyboard Lessons (learnmusicatschool.com.au)",
+    );
+    expect(
+      (await searchPublicListings(db.pool, { weekday: 4, period: "term" }, NOW)).map((l) => l.name),
+    ).not.toContain("Greenwich/Wollstonecraft Scout Group");
+    expect(all.find((l) => l.name.startsWith("Keyboard Lessons"))?.labels.years).toBe("Year levels not stated");
+  });
+
+  it("leaves the ABN blank for newsletter listings and attaches their sample artwork", async () => {
+    await seedSynthetic(db.pool, NOW);
+    const all = await searchPublicListings(db.pool, {}, NOW);
+    for (const listing of all) {
+      expect(listing.abn).toBeNull();
+      expect(listing.labels.abn).toBeNull();
+      const artwork = listing.sampleArtwork;
+      expect(artwork).toMatchObject({
+        banner: expect.any(String),
+        mark: expect.any(String),
+        colour: expect.any(String),
+        logo: expect.stringMatching(/\.webp$/),
+        logoBg: expect.stringMatching(/^#[0-9a-f]{6}$/i),
+      });
+      const { banner, tile } = artwork!;
+      expect(await sharp(`public/listing-artwork/${banner}.webp`).metadata()).toMatchObject({
+        format: "webp", width: 960, height: 300,
+      });
+      if (tile) {
+        expect(await sharp(`public/listing-artwork/tiles/${banner}.webp`).metadata()).toMatchObject({
+          format: "webp", width: 800, height: 600,
+        });
+      }
+    }
+  });
+
+  it("keeps family data synthetic and leaves out named individuals' contact details", async () => {
+    await seedSynthetic(db.pool, NOW);
+    const { rows } = await db.pool.query(`
+      SELECT email FROM admins UNION ALL SELECT email FROM businesses`);
+    // Sign-in accounts and family data never use a real address.
+    for (const { email } of rows) expect(email).toMatch(/@([a-z0-9-]+\.)*example\.test$/);
+    expect(SEED_PARENTS.current.every((e) => e.endsWith("@example.test"))).toBe(true);
+    // Parent rows hold only hashes, and every one is a seeded synthetic parent.
+    const parentHashes = new Set(
+      [...SEED_PARENTS.current, ...SEED_PARENTS.removed].map((e) => hashEmail(e).toString("hex")),
+    );
+    const { rows: hashed } = await db.pool.query(
+      "SELECT email_hash FROM allowlist_emails UNION ALL SELECT email_hash FROM likes",
+    );
+    expect(hashed.length).toBeGreaterThan(0);
+    for (const { email_hash } of hashed) expect(parentHashes.has(email_hash.toString("hex"))).toBe(true);
+
+    // The Scout volunteer's personal email and mobile are not used.
+    const { rows: contacts } = await db.pool.query(
+      "SELECT contact_email, contact_phone FROM listing_revisions WHERE name LIKE 'Greenwich/Wollstonecraft Scout%'",
+    );
+    expect(contacts).toEqual([{ contact_email: null, contact_phone: null }]);
+    // No personal mailbox domains (business addresses only).
+    const { rows: emails } = await db.pool.query(
+      "SELECT contact_email FROM listing_revisions WHERE contact_email IS NOT NULL",
+    );
+    for (const { contact_email } of emails) expect(contact_email).not.toMatch(/@(gmail|outlook|hotmail|yahoo|nsw\.scouts)\./i);
+  });
+
+  it("idempotently adds missing camps to an already-seeded database without touching existing listings", async () => {
+    const initial = await seedSynthetic(db.pool, NOW);
+    const kidsId = initial.listings["Kids! Multi-Sport Academy"]!;
+    const soccerId = initial.listings["State Soccer Holiday Camps"]!;
+    const jbaId = initial.listings["Junior Basketball Academy (The Y)"]!;
+
+    // Simulate an already-seeded prototype database predating the two new camps.
+    await db.pool.query("DELETE FROM listings WHERE id = ANY($1::uuid[])", [[soccerId, jbaId]]);
+    const beforeNames = (await searchPublicListings(db.pool, { period: "holidays" }, NOW)).map((l) => l.name);
+    expect(beforeNames).not.toContain("State Soccer Holiday Camps");
+    expect(beforeNames).not.toContain("Junior Basketball Academy (The Y)");
+
+    // First additive pass inserts only the two missing camps and preserves existing records.
+    const first = await seedMissingSynthetic(db.pool, NOW);
+    expect(Object.keys(first.added).sort()).toEqual([
+      "Junior Basketball Academy (The Y)",
+      "State Soccer Holiday Camps",
+    ]);
+    expect(first.existing).toContain("Kids! Multi-Sport Academy");
+
+    const afterNames = (await searchPublicListings(db.pool, { period: "holidays" }, NOW)).map((l) => l.name);
+    expect(afterNames).toEqual(
+      expect.arrayContaining(["State Soccer Holiday Camps", "Junior Basketball Academy (The Y)"]),
+    );
+    const kidsAfter = await getPublicListing(db.pool, kidsId, NOW);
+    expect(kidsAfter?.likeCount).toBe(3);
+
+    // Second additive pass is a no-op.
+    const second = await seedMissingSynthetic(db.pool, NOW);
+    expect(Object.keys(second.added)).toEqual([]);
+  });
+});
