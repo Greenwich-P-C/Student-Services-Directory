@@ -17,8 +17,9 @@ function hasValidCronSecret(request: Request): boolean {
 }
 
 /**
- * Scheduled monthly sync for the upcoming school year's NSW Eastern Division
- * Term 1 start date (triggered by Vercel Cron in `vercel.json`).
+ * Daily sync (02:00 UTC, Vercel Cron in `vercel.json`) of the upcoming school
+ * year's NSW Eastern Division Term 1 start date. It is idempotent, so running
+ * daily only means a published date change is picked up within a day.
  * Uses live Postgres `clock_timestamp()` at write time so an active boundary
  * can never be modified automatically.
  */

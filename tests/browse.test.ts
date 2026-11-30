@@ -318,4 +318,24 @@ describe("public routes", () => {
     // Beyond Postgres integer range: a 400, not a database error.
     expect((await listRoute(request("GET", "/api/listings?category=2147483648"))).status).toBe(400);
   });
+
+  it("pages results with a hard ceiling, in a stable order", async () => {
+    const sport = await makeCategory(db.pool, "Sport");
+    for (const name of ["Alpha", "Bravo", "Charlie"]) await makeVisibleListing(db.pool, sport, { name });
+
+    const all = await (await listRoute(request("GET", "/api/listings"))).json();
+    expect(all).toMatchObject({ limit: 100, offset: 0, hasMore: false });
+    expect(all.listings.map((l: { name: string }) => l.name)).toEqual(["Alpha", "Bravo", "Charlie"]);
+
+    const first = await (await listRoute(request("GET", "/api/listings?limit=2"))).json();
+    expect(first.listings.map((l: { name: string }) => l.name)).toEqual(["Alpha", "Bravo"]);
+    expect(first.hasMore).toBe(true);
+    const second = await (await listRoute(request("GET", "/api/listings?limit=2&offset=2"))).json();
+    expect(second.listings.map((l: { name: string }) => l.name)).toEqual(["Charlie"]);
+    expect(second.hasMore).toBe(false);
+
+    for (const query of ["limit=0", "limit=101", "limit=abc", "offset=-1", "offset=10001"]) {
+      expect((await listRoute(request("GET", `/api/listings?${query}`))).status).toBe(400);
+    }
+  });
 });

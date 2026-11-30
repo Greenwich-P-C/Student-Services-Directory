@@ -1,9 +1,9 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { withTransaction, type Queryable } from "@/lib/db/pool";
 import { AppError } from "@/lib/errors";
 import { normalizeEmail } from "@/lib/email";
-import { hashEmail, openEmail, sealEmail } from "@/lib/email-hash";
+import { emailHashKey, hashEmail, openEmail, sealEmail } from "@/lib/email-hash";
 
 /** Magic links work once, for 15 minutes. */
 export const MAGIC_LINK_TTL_MS = 15 * 60 * 1000;
@@ -12,6 +12,18 @@ export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 /** At most this many links per email per throttle window. */
 export const MAGIC_LINK_LIMIT = 5;
 export const MAGIC_LINK_WINDOW_MS = 15 * 60 * 1000;
+/** At most this many links per requesting IP address per hour (Vercel only). */
+export const MAGIC_LINK_REQUESTER_LIMIT = 20;
+export const MAGIC_LINK_REQUESTER_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * Sign-in link budget per UTC day and month. Resend's free tier allows
+ * 100/day and 3,000/month; directory notifications reserve 35/day and
+ * 1,000/month of that (src/lib/email/notifications.ts), leaving headroom.
+ */
+export const MAGIC_LINK_DAILY_CAP = 60;
+export const MAGIC_LINK_MONTHLY_CAP = 1_900;
+/** Advisory lock key serialising magic_link_quota reservations. */
+const MAGIC_LINK_QUOTA_LOCK_KEY = 727003;
 
 export function newSecret(): string {
   return randomBytes(32).toString("base64url");
@@ -76,21 +88,48 @@ export interface IssuedMagicLink {
   expiresAt: Date;
 }
 
+/** Keyed hash of a requester's IP address, as stored in auth_tokens.requester_hash. */
+export function hashRequester(address: string): Buffer {
+  return createHmac("sha256", emailHashKey()).update(`requester:${address}`, "utf8").digest();
+}
+
+function utcDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+
+function utcMonthBounds(now: Date): { start: string; nextStart: string } {
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth();
+  return {
+    start: new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10),
+    nextStart: new Date(Date.UTC(y, m + 1, 1)).toISOString().slice(0, 10),
+  };
+}
+
+export interface IssueMagicLinkOptions {
+  /** The requesting client's IP address, when the platform vouches for it. */
+  requester?: string | null;
+}
+
 /**
- * Store a new single-use token for `email` and return its bearer string. The
- * count and insert run under a per-email transaction lock, so concurrent
- * requests can't slip past the limit together.
+ * Store a new single-use token for `email` and return its bearer string.
+ * Three limits apply, all checked and reserved in one transaction so
+ * concurrent requests can't slip past them together: per email, per
+ * requesting IP address (when known) and a site-wide daily/monthly email
+ * budget.
  */
 export async function issueMagicLinkToken(
   db: pg.Pool,
   rawEmail: string,
   now: Date = new Date(),
+  options: IssueMagicLinkOptions = {},
 ): Promise<IssuedMagicLink> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
 
   const secret = newSecret();
   const emailHash = hashEmail(email);
+  const requesterHash = options.requester ? hashRequester(options.requester) : null;
   const expiresAt = new Date(now.getTime() + MAGIC_LINK_TTL_MS);
   await withTransaction(db, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(727002, hashtext($1))", [emailHash.toString("hex")]);
@@ -102,16 +141,73 @@ export async function issueMagicLinkToken(
     if ((rows[0]?.n ?? 0) >= MAGIC_LINK_LIMIT) {
       throw new AppError("rate_limited", "Too many sign-in links requested. Try again in 15 minutes.");
     }
+
+    // Always taken after the per-email lock, so the two can't deadlock.
+    await client.query("SELECT pg_advisory_xact_lock($1)", [MAGIC_LINK_QUOTA_LOCK_KEY]);
+    // Housekeeping: drop tokens that expired more than a day ago. It runs
+    // before the reservation inside this transaction, so if it fails or the
+    // request dies waiting on it, nothing has been reserved.
+    await client.query("DELETE FROM auth_tokens WHERE expires_at < $1", [
+      new Date(now.getTime() - 24 * 60 * 60 * 1000),
+    ]);
+    if (requesterHash) {
+      const { rows: fromRequester } = await client.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM auth_tokens WHERE requester_hash = $1 AND created_at > $2",
+        [requesterHash, new Date(now.getTime() - MAGIC_LINK_REQUESTER_WINDOW_MS)],
+      );
+      if ((fromRequester[0]?.n ?? 0) >= MAGIC_LINK_REQUESTER_LIMIT) {
+        throw new AppError("rate_limited", "Too many sign-in links requested from this connection. Try again in an hour.");
+      }
+    }
+    const day = utcDay(now);
+    const { start, nextStart } = utcMonthBounds(now);
+    const { rows: quota } = await client.query<{ day_used: number; month_used: number }>(
+      `SELECT
+         COALESCE((SELECT links_sent FROM magic_link_quota WHERE utc_day = $1::date), 0)::int AS day_used,
+         COALESCE((SELECT SUM(links_sent) FROM magic_link_quota WHERE utc_day >= $2::date AND utc_day < $3::date), 0)::int AS month_used`,
+      [day, start, nextStart],
+    );
+    const { day_used, month_used } = quota[0] ?? { day_used: 0, month_used: 0 };
+    if (day_used >= MAGIC_LINK_DAILY_CAP || month_used >= MAGIC_LINK_MONTHLY_CAP) {
+      console.warn("[auth] sign-in link budget reached; refusing new links until it resets");
+      throw new AppError("rate_limited", "Sign-in emails are paused because too many were requested. Try again later.");
+    }
+
     await client.query(
-      "INSERT INTO auth_tokens (token_hash, email_hash, created_at, expires_at) VALUES ($1, $2, $3, $4)",
-      [hashSecret(secret), emailHash, now, expiresAt],
+      "INSERT INTO auth_tokens (token_hash, email_hash, requester_hash, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)",
+      [hashSecret(secret), emailHash, requesterHash, now, expiresAt],
+    );
+    await client.query(
+      `INSERT INTO magic_link_quota (utc_day, links_sent) VALUES ($1::date, 1)
+       ON CONFLICT (utc_day) DO UPDATE SET links_sent = magic_link_quota.links_sent + 1`,
+      [day],
     );
   });
-  // Housekeeping: drop tokens that expired more than a day ago.
-  await db.query("DELETE FROM auth_tokens WHERE expires_at < $1", [
-    new Date(now.getTime() - 24 * 60 * 60 * 1000),
-  ]);
+  // Nothing may run between this commit and the send except building the URL,
+  // which requestSignIn guards with a withdrawal.
   return { email, token: bearerFor(secret, email), expiresAt };
+}
+
+/**
+ * Undo `issueMagicLinkToken` for a link that was never delivered: delete the
+ * unused token, so it neither works nor counts against any limit, and give
+ * its slot back to the day's email budget.
+ */
+export async function withdrawMagicLinkToken(db: pg.Pool, bearer: string): Promise<void> {
+  const tokenHash = bearerSecretHash(bearer);
+  if (!tokenHash) return;
+  await withTransaction(db, async (client) => {
+    const { rows } = await client.query<{ created_at: Date }>(
+      "DELETE FROM auth_tokens WHERE token_hash = $1 AND used_at IS NULL RETURNING created_at",
+      [tokenHash],
+    );
+    if (!rows[0]) return;
+    await client.query("SELECT pg_advisory_xact_lock($1)", [MAGIC_LINK_QUOTA_LOCK_KEY]);
+    await client.query(
+      "UPDATE magic_link_quota SET links_sent = GREATEST(links_sent - 1, 0) WHERE utc_day = $1::date",
+      [utcDay(rows[0].created_at)],
+    );
+  });
 }
 
 /**
@@ -180,4 +276,19 @@ export async function deleteSession(db: Queryable, bearer: string | undefined): 
   const hash = bearerSecretHash(bearer);
   if (!hash) return;
   await db.query("DELETE FROM auth_sessions WHERE token_hash = $1", [hash]);
+}
+
+/**
+ * Delete every session for the account behind this bearer ("sign out
+ * everywhere"). A bearer that doesn't open a live session does nothing.
+ */
+export async function deleteAllSessions(
+  db: Queryable,
+  bearer: string | undefined,
+  now: Date = new Date(),
+): Promise<number> {
+  const email = await sessionEmail(db, bearer, now);
+  if (!email) return 0;
+  const { rowCount } = await db.query("DELETE FROM auth_sessions WHERE email_hash = $1", [hashEmail(email)]);
+  return rowCount ?? 0;
 }

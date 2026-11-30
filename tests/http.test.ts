@@ -24,6 +24,17 @@ describe("same-origin check on writes", () => {
     ).not.toThrow();
   });
 
+  it("refuses a request with no Origin that the browser marks as from another origin", () => {
+    for (const site of ["cross-site", "same-site"]) {
+      expect(() => assertSameOrigin(post("http://localhost:3000/api/x", { "sec-fetch-site": site }))).toThrow(
+        /Cross-site/,
+      );
+    }
+    for (const site of ["same-origin", "none"]) {
+      expect(() => assertSameOrigin(post("http://localhost:3000/api/x", { "sec-fetch-site": site }))).not.toThrow();
+    }
+  });
+
   it("refuses another site's Origin, and junk", () => {
     for (const origin of ["https://evil.example", "null", "not a url"]) {
       expect(() =>

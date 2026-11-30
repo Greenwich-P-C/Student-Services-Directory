@@ -565,6 +565,7 @@ input[type="file"] { font: 15px var(--sans); }
 }
 .box + .box { margin-top: 14px; }
 .box h2, .box h3 { margin-top: 0; }
+.account-security { margin-top: 28px; }
 .session-row { border: 1.5px dashed #a7b6cc; border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
 .session-row legend { font-weight: 700; font-size: 14px; padding: 0 4px; }
 .session-grid { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }

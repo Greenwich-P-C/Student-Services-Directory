@@ -51,7 +51,7 @@ settings and keep them out of GitHub Actions.
 | `DATABASE_URL` | Postgres connection string for the app. Use the pooled URL for Neon. |
 | `DATABASE_URL_UNPOOLED` | Direct Postgres connection for remote migrations. Run migrations from an authorised environment. |
 | `EMAIL_HASH_KEY` | Secret of at least 32 characters. Keep the same key wherever an environment reads the same database. Use an independent key for a separate database. |
-| `RESEND_API_KEY`, `MAGIC_LINK_FROM` | Configure and verify email delivery before enabling sign-in. The console sender is for local use. |
+| `RESEND_API_KEY`, `MAGIC_LINK_FROM` | Configure and verify email delivery before enabling sign-in. The `MAGIC_LINK_FROM` domain must show as verified in Resend, with Resend's DKIM and bounce DNS records published. Otherwise Resend refuses every send and sign-in answers 503. The console sender is for local use. |
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
@@ -67,6 +67,20 @@ settings and keep them out of GitHub Actions.
    `/api/listings?countOnly=1` on the live domain and expect HTTP 200 with a
    numeric `count`. Check that `/admin` redirects a signed-out visitor to
    sign-in.
+4. Request a sign-in link on the live site for a mailbox you control and
+   confirm it arrives and signs you in. A passing build does not show that
+   email delivery works. If the request fails, the Vercel function logs show
+   Resend's status and message on an `[email] Resend failed` line.
+
+Sign-in emails share Resend's free-tier allowance (100 a day, 3,000 a
+month) with directory notifications. The app caps sign-in links at 60 per UTC
+day and 1,900 per UTC month, and at 20 an hour from one IP address, so a flood
+of requests can't use up the notification allowance. Raise
+`MAGIC_LINK_DAILY_CAP` and `MAGIC_LINK_MONTHLY_CAP` in
+`src/lib/auth/tokens.ts` after moving to a larger Resend plan.
+
+`public/.well-known/security.txt` expires on 2027-11-30. Renew its `Expires`
+date before then. A unit test fails once it lapses.
 
 Keep privately managed website artwork in the live database's `site_artwork`
 table. Configure that project's build command as

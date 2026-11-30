@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { PUBLIC_REVALIDATE_ONLY_CACHE, PUBLIC_STATIC_CDN_CACHE } from "@/lib/cache";
 import { testHooksEnabled } from "@/lib/clock";
 import { allowSearchIndexing } from "@/lib/config";
+import { emailHashKey } from "@/lib/email-hash";
 import { readSelection, SELECTION_KEYS, selectionHref } from "@/lib/listings/browse-params";
 import {
   MAX_ISR_CATEGORY_ID,
@@ -15,12 +16,15 @@ import {
 const INTERNAL_REWRITE_HEADER = "x-ssd-internal-rewrite";
 
 /**
- * Deterministic across serverless/edge instances of the same deployment while
- * not guessable externally, so direct requests to internal rewrite routes 404.
+ * Deterministic across serverless instances of the same deployment while not
+ * computable without the server's secret, so direct requests to internal
+ * rewrite routes 404. Keyed with EMAIL_HASH_KEY (required in production; see
+ * instrumentation.ts) and bound to the deployment.
  */
 function internalRewriteToken(): string {
-  const seed = `${process.env.VERCEL_DEPLOYMENT_ID ?? ""}:${process.env.DATABASE_URL ?? "local"}`;
-  return createHash("sha256").update(`ssd-internal-rewrite:${seed}`).digest("hex");
+  return createHmac("sha256", emailHashKey())
+    .update(`ssd-internal-rewrite:${process.env.VERCEL_DEPLOYMENT_ID ?? "local"}`)
+    .digest("hex");
 }
 
 function browseFilterKey(searchParams: URLSearchParams): string | null {

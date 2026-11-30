@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configuredEmailTransport, configuredSender, RESEND_API_URL, resendSender } from "@/lib/auth/senders";
+import {
+  configuredEmailTransport,
+  configuredSender,
+  deliveryOutcome,
+  EMAIL_UNAVAILABLE_MESSAGE,
+  EMAIL_UNCONFIRMED_MESSAGE,
+  redactForLog,
+  RESEND_API_URL,
+  resendSender,
+} from "@/lib/auth/senders";
 import { requestSignIn } from "@/lib/auth/sign-in";
 import { setupTestDb } from "./helpers/db";
 import { NOW } from "./helpers/fixtures";
@@ -102,16 +111,91 @@ describe("Resend sender", () => {
     expect(payload.html).toContain(url.replace(/&/g, "&amp;"));
   });
 
-  it("throws when Resend responds with an error", async () => {
-    const fakeFetch = vi.fn<typeof fetch>(async () => new Response('{"message":"Invalid API key"}', { status: 403 }));
+  it("logs Resend's refusal and throws a safe 503 when Resend responds with an error", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fakeFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '{"message":"The greenwichpnc.org.au domain is not verified. Cannot send to parent@example.test."}',
+          { status: 403 },
+        ),
+    );
     const sender = resendSender(
       { RESEND_API_KEY: "re_bad", MAGIC_LINK_FROM: "noreply@greenwichpnc.org.au" },
       fakeFetch,
     );
 
-    await expect(
-      sender.send({ to: "parent@example.test", url: "https://greenwichpnc.org.au/auth/verify?token=t", expiresAt: NOW }),
-    ).rejects.toThrow(/Resend failed \(403\)/);
+    const failure = sender.send({
+      to: "parent@example.test",
+      url: "https://greenwichpnc.org.au/auth/verify?token=t",
+      expiresAt: NOW,
+    });
+    await expect(failure).rejects.toMatchObject({
+      code: "unavailable",
+      status: 503,
+      message: EMAIL_UNAVAILABLE_MESSAGE,
+      details: { delivery: "refused" },
+    });
+    const line = String(log.mock.calls[0]?.[0]);
+    expect(line).toContain("Resend failed (403)");
+    expect(line).toContain("not verified");
+    // Resend quoted the recipient; the log must not.
+    expect(line).not.toContain("parent@example.test");
+    expect(line).toContain("[address]");
+    log.mockRestore();
+  });
+
+  it("treats a 5xx answer as an unknown outcome, and a 4xx as a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const env = { RESEND_API_KEY: "re_x", MAGIC_LINK_FROM: "noreply@example.test" };
+    const message = { to: "admin@example.test", subject: "s", text: "t", html: "h" };
+    for (const [status, delivery] of [
+      [504, "unknown"],
+      [500, "unknown"],
+      [429, "refused"],
+      [422, "refused"],
+    ] as const) {
+      const transport = configuredEmailTransport(env, vi.fn<typeof fetch>(async () => new Response("", { status })));
+      await expect(transport.sendEmail(message)).rejects.toMatchObject({ details: { delivery } });
+    }
+    log.mockRestore();
+  });
+
+  it("keeps every form of the recipient out of the logged provider text", () => {
+    const to = "o'neil.family+kids@example.test";
+    const body = JSON.stringify({ message: `Invalid \`to\` field: ${to.toUpperCase()} and ${to}` });
+    const logged = redactForLog(body, to);
+    // The whole address goes, including the part before an apostrophe.
+    expect(logged.toLowerCase()).not.toContain("o'");
+    expect(logged).not.toContain("example.test");
+    // An address cut by the length limit leaves no fragment behind.
+    const cut = redactForLog(`${"x".repeat(290)} someone.else@example.test`, to);
+    expect(cut).not.toMatch(/someone/);
+    expect(redactForLog("Service Unavailable", to)).toBe("Service Unavailable");
+  });
+
+  it("redacts a long unbroken provider body in linear time", () => {
+    const started = performance.now();
+    expect(redactForLog("a".repeat(20_000), "x@example.test")).toBe("a".repeat(300));
+    expect(redactForLog(`${"a".repeat(19_000)}@b`, "x@example.test")).toBe("[address]");
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it("reports a timeout as an unknown outcome, since Resend may have sent it", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fakeFetch = vi.fn<typeof fetch>(async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    const transport = configuredEmailTransport({ RESEND_API_KEY: "re_x", MAGIC_LINK_FROM: "noreply@example.test" }, fakeFetch);
+    const failure = transport.sendEmail({ to: "admin@example.test", subject: "s", text: "t", html: "h" });
+    await expect(failure).rejects.toMatchObject({
+      code: "unavailable",
+      message: EMAIL_UNCONFIRMED_MESSAGE,
+      details: { delivery: "unknown" },
+    });
+    expect(deliveryOutcome(await failure.catch((e: unknown) => e))).toBe("unknown");
+    expect(String(log.mock.calls[0]?.[0])).toContain("delivery unknown");
+    log.mockRestore();
   });
 });
 

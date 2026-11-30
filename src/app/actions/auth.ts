@@ -2,8 +2,15 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { completeSignIn, readCookie, requestSignIn, safeNextPath, SESSION_COOKIE } from "@/lib/auth/sign-in";
-import { deleteSession } from "@/lib/auth/tokens";
+import {
+  completeSignIn,
+  readCookie,
+  requestSignIn,
+  requesterAddress,
+  safeNextPath,
+  SESSION_COOKIE,
+} from "@/lib/auth/sign-in";
+import { deleteAllSessions, deleteSession } from "@/lib/auth/tokens";
 import { requestNow } from "@/lib/clock";
 import { getDb } from "@/lib/db/pool";
 import { isAppError } from "@/lib/errors";
@@ -20,7 +27,7 @@ export async function requestLinkAction(_prev: SignInFormState, form: FormData):
   const next = safeNextPath(formString(form, "next"));
   const h = await headers();
   try {
-    await requestSignIn(getDb(), { email, next, now: requestNow(h) });
+    await requestSignIn(getDb(), { email, next, now: requestNow(h), requester: requesterAddress(h) });
   } catch (error) {
     if (isAppError(error)) return { error: error.message, email };
     throw error;
@@ -42,6 +49,14 @@ export async function finishSignInAction(form: FormData): Promise<void> {
 export async function signOut(): Promise<void> {
   const h = await headers();
   await deleteSession(getDb(), readCookie(h, SESSION_COOKIE));
+  await clearSessionCookie();
+  redirect("/");
+}
+
+/** Sign this account out on every device, e.g. after losing a phone. */
+export async function signOutEverywhere(): Promise<void> {
+  const h = await headers();
+  await deleteAllSessions(getDb(), readCookie(h, SESSION_COOKIE), requestNow(h));
   await clearSessionCookie();
   redirect("/");
 }

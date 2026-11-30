@@ -5,7 +5,8 @@ export type AppErrorCode =
   | "not_found"
   | "conflict"
   | "rate_limited"
-  | "not_configured";
+  | "not_configured"
+  | "unavailable";
 
 const STATUS: Record<AppErrorCode, number> = {
   bad_request: 400,
@@ -15,6 +16,7 @@ const STATUS: Record<AppErrorCode, number> = {
   conflict: 409,
   rate_limited: 429,
   not_configured: 501,
+  unavailable: 503,
 };
 
 /** An expected failure with a safe, user-facing message. */
