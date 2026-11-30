@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { signOutEverywhere } from "@/app/actions/auth";
 import { deleteListingAction } from "@/app/actions/business";
 import { isFreeListingsMode } from "@/lib/config";
 import { isAppError } from "@/lib/errors";
@@ -167,6 +168,18 @@ export default async function BusinessPage({
           })}
         </div>
       )}
+      <section className="box stack" aria-labelledby="account-security">
+        <h2 id="account-security">Signed in elsewhere?</h2>
+        <p className="hint">
+          If you lost a device or signed in on a shared computer, sign out of this account everywhere. You&rsquo;ll need
+          a new sign-in link on each device.
+        </p>
+        <form action={signOutEverywhere}>
+          <button className="btn btn-secondary btn-small" type="submit">
+            Sign out on all devices
+          </button>
+        </form>
+      </section>
     </div>
   );
 }

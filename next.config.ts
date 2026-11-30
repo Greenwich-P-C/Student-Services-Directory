@@ -11,6 +11,25 @@ const STATIC_ASSET_HEADERS = [
   },
 ];
 
+/**
+ * Baseline browser hardening for every response (pentest F3, 2026-11-30).
+ * The CSP is deliberately narrow: it stops framing (clickjacking of admin and
+ * listing forms), <base> hijacking, plugins and off-site form posts. A
+ * script-src policy would need per-request nonces, which force every page to
+ * render dynamically and would end the ISR caching of public browse pages.
+ */
+const SECURITY_HEADERS = [
+  {
+    key: "Content-Security-Policy",
+    value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'",
+  },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+];
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["pg"],
@@ -21,6 +40,14 @@ const nextConfig: NextConfig = {
   htmlLimitedBots: /.*/,
   async headers() {
     return [
+      // First, so the narrower rules below can override a header for their paths.
+      { source: "/:path*", headers: SECURITY_HEADERS },
+      // Uploaded images: config headers replace a route handler's own, so the
+      // handlers' stricter `default-src 'none'` has to be restated here.
+      {
+        source: "/api/:kind(media|logos)/:id",
+        headers: [{ key: "Content-Security-Policy", value: "default-src 'none'; frame-ancestors 'none'" }],
+      },
       { source: "/pc-logo.webp", headers: STATIC_ASSET_HEADERS },
       { source: "/pc-logo-96.webp", headers: STATIC_ASSET_HEADERS },
       { source: "/directory-share-v4.png", headers: STATIC_ASSET_HEADERS },

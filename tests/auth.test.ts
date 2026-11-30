@@ -3,17 +3,23 @@ import { POST as requestRoute } from "@/app/api/auth/request/route";
 import { POST as verifyRoute } from "@/app/api/auth/verify/route";
 import { POST as signoutRoute } from "@/app/api/auth/signout/route";
 import { GET as meRoute } from "@/app/api/auth/me/route";
-import { completeSignIn, requestSignIn, safeNextPath } from "@/lib/auth/sign-in";
+import { completeSignIn, requestSignIn, requesterAddress, safeNextPath } from "@/lib/auth/sign-in";
 import type { MagicLinkMessage, MagicLinkSender } from "@/lib/auth/senders";
 import {
   bearerSecretHash,
   createSession,
+  deleteAllSessions,
+  hashRequester,
   hashSecret,
   issueMagicLinkToken,
+  MAGIC_LINK_DAILY_CAP,
   MAGIC_LINK_LIMIT,
+  MAGIC_LINK_MONTHLY_CAP,
+  MAGIC_LINK_REQUESTER_LIMIT,
   SESSION_TTL_MS,
   sessionEmail,
 } from "@/lib/auth/tokens";
+import { AppError } from "@/lib/errors";
 import { getViewer } from "@/lib/auth/viewer";
 import { DEV_EMAIL_HASH_KEY, emailHashKey, hashEmail, openEmail, sealEmail } from "@/lib/email-hash";
 import { setupTestDb } from "./helpers/db";
@@ -176,6 +182,90 @@ describe("magic-link tokens", () => {
     expect(rows[0].n).toBe(MAGIC_LINK_LIMIT);
   });
 
+  it("withdraws a link the sender fails to deliver, so it neither works nor uses up the limit", async () => {
+    const delivered: MagicLinkMessage[] = [];
+    const failing: MagicLinkSender = {
+      name: "failing",
+      send: async (m) => {
+        delivered.push(m);
+        throw new AppError("unavailable", "We couldn't send the email just now.");
+      },
+    };
+    for (let i = 0; i < MAGIC_LINK_LIMIT + 2; i++) {
+      await expect(
+        requestSignIn(db.pool, { email: "unlucky@example.test", sender: failing, now: NOW }),
+      ).rejects.toMatchObject({ code: "unavailable" });
+    }
+    expect((await db.pool.query("SELECT count(*)::int AS n FROM auth_tokens")).rows[0].n).toBe(0);
+    expect((await db.pool.query("SELECT COALESCE(sum(links_sent), 0)::int AS n FROM magic_link_quota")).rows[0].n).toBe(0);
+    expect(await completeSignIn(db.pool, tokenFrom(delivered[0]!.url), NOW)).toBeNull();
+
+    const sender = fakeSender();
+    await requestSignIn(db.pool, { email: "unlucky@example.test", sender, now: NOW });
+    expect(sender.sent).toHaveLength(1);
+  });
+
+  it("caps sign-in links per UTC day across all addresses, and resets the next day", async () => {
+    const day = NOW.toISOString().slice(0, 10);
+    await db.pool.query("INSERT INTO magic_link_quota (utc_day, links_sent) VALUES ($1, $2)", [
+      day,
+      MAGIC_LINK_DAILY_CAP - 1,
+    ]);
+    await issueMagicLinkToken(db.pool, "first@example.test", NOW);
+    await expect(issueMagicLinkToken(db.pool, "second@example.test", NOW)).rejects.toMatchObject({
+      code: "rate_limited",
+      message: expect.stringMatching(/Sign-in emails are paused/),
+    });
+    const tomorrow = new Date(NOW.getTime() + 24 * 60 * 60 * 1000);
+    await expect(issueMagicLinkToken(db.pool, "second@example.test", tomorrow)).resolves.toBeTruthy();
+  });
+
+  it("caps sign-in links per UTC month", async () => {
+    // Spread the month's allowance over earlier days so no single day is full.
+    const monthStart = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
+    await db.pool.query("INSERT INTO magic_link_quota (utc_day, links_sent) VALUES ($1, $2)", [
+      monthStart.toISOString().slice(0, 10),
+      MAGIC_LINK_MONTHLY_CAP,
+    ]);
+    await expect(issueMagicLinkToken(db.pool, "monthly@example.test", NOW)).rejects.toMatchObject({
+      code: "rate_limited",
+    });
+    const nextMonth = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() + 1, 2));
+    await expect(issueMagicLinkToken(db.pool, "monthly@example.test", nextMonth)).resolves.toBeTruthy();
+  });
+
+  it("caps links requested from one IP address, whatever the email, storing only a keyed hash of it", async () => {
+    for (let i = 0; i < MAGIC_LINK_REQUESTER_LIMIT; i++) {
+      await issueMagicLinkToken(db.pool, `visitor${i}@example.test`, NOW, { requester: "203.0.113.7" });
+    }
+    await expect(
+      issueMagicLinkToken(db.pool, "one-more@example.test", NOW, { requester: "203.0.113.7" }),
+    ).rejects.toMatchObject({ code: "rate_limited", message: expect.stringMatching(/this connection/) });
+    await expect(
+      issueMagicLinkToken(db.pool, "one-more@example.test", NOW, { requester: "198.51.100.2" }),
+    ).resolves.toBeTruthy();
+    await expect(issueMagicLinkToken(db.pool, "no-address@example.test", NOW)).resolves.toBeTruthy();
+    const later = new Date(NOW.getTime() + 61 * 60 * 1000);
+    await expect(
+      issueMagicLinkToken(db.pool, "one-more@example.test", later, { requester: "203.0.113.7" }),
+    ).resolves.toBeTruthy();
+
+    const dump = await db.pool.query("SELECT string_agg(row_to_json(a)::text, ' ') AS all FROM auth_tokens a");
+    expect(String(dump.rows[0].all)).not.toContain("203.0.113.7");
+    const { rows } = await db.pool.query("SELECT count(*)::int AS n FROM auth_tokens WHERE requester_hash = $1", [
+      hashRequester("203.0.113.7"),
+    ]);
+    expect(rows[0].n).toBe(MAGIC_LINK_REQUESTER_LIMIT + 1);
+  });
+
+  it("trusts the requester's IP address only on Vercel, which sets the header itself", () => {
+    const headers = new Headers({ "x-vercel-forwarded-for": "203.0.113.7, 10.0.0.1", "x-forwarded-for": "198.51.100.9" });
+    expect(requesterAddress(headers, {})).toBeNull();
+    expect(requesterAddress(headers, { VERCEL: "1" })).toBe("203.0.113.7");
+    expect(requesterAddress(new Headers({ "x-forwarded-for": "198.51.100.9" }), { VERCEL: "1" })).toBe("198.51.100.9");
+    expect(requesterAddress(new Headers(), { VERCEL: "1" })).toBeNull();
+  });
+
   it("only keeps same-site relative next paths", () => {
     expect(safeNextPath("/business")).toBe("/business");
     expect(safeNextPath("//evil.example")).toBe("/");
@@ -207,6 +297,18 @@ describe("sessions and roles", () => {
       const viewer = await getViewer(db.pool, new Headers({ cookie: `ssd_session=${s.sessionSecret}` }), NOW);
       expect(viewer?.isAdmin).toBe(isAdmin);
     }
+  });
+
+  it("signs one account out on every device, leaving other accounts signed in", async () => {
+    const phone = await createSession(db.pool, "parent@example.test", NOW);
+    const laptop = await createSession(db.pool, "parent@example.test", NOW);
+    const other = await createSession(db.pool, "other@example.test", NOW);
+
+    expect(await deleteAllSessions(db.pool, "not-a-bearer", NOW)).toBe(0);
+    expect(await deleteAllSessions(db.pool, laptop.secret, NOW)).toBe(2);
+    expect(await sessionEmail(db.pool, phone.secret, NOW)).toBeNull();
+    expect(await sessionEmail(db.pool, laptop.secret, NOW)).toBeNull();
+    expect(await sessionEmail(db.pool, other.secret, NOW)).toBe("other@example.test");
   });
 });
 
@@ -259,6 +361,24 @@ describe("auth routes", () => {
     const again = await verifyRoute(request("POST", "/api/auth/verify", { body: { token } }));
     expect(again.status).toBe(400);
     expect(again.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("answers 503 with a safe message, not 500, when Resend refuses the send, and keeps no token", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("MAGIC_LINK_FROM", "noreply@example.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"message":"domain is not verified"}', { status: 403 })));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await requestRoute(request("POST", "/api/auth/request", { body: { email: "parent@example.test" } }));
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body).toMatchObject({ error: "unavailable", message: expect.stringMatching(/couldn't send the email/) });
+      expect(JSON.stringify(body)).not.toContain("not verified");
+      expect(String(log.mock.calls[0]?.[0])).toContain("Resend failed (403)");
+      expect((await db.pool.query("SELECT count(*)::int AS n FROM auth_tokens")).rows[0].n).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses cross-site posts", async () => {

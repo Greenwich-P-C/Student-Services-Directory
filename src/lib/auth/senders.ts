@@ -108,6 +108,48 @@ function magicLinkEmailBodies(url: string, orgName: string): { subject: string; 
 export const RESEND_API_URL = "https://api.resend.com/emails";
 export const RESEND_TIMEOUT_MS = 10_000;
 
+/** What a visitor sees when the email provider refuses or can't be reached. */
+export const EMAIL_UNAVAILABLE_MESSAGE = "We couldn't send the email just now. Try again in a few minutes.";
+
+/**
+ * POST one email to Resend. A refusal or network failure is logged here with
+ * Resend's status and message (never the recipient), then surfaces as a 503
+ * with a safe message, so a misconfigured domain shows up in the logs instead
+ * of as an anonymous 500.
+ */
+async function postToResend(
+  env: Env,
+  fetchFn: typeof fetch,
+  email: { to: string; subject: string; text: string; html: string },
+): Promise<void> {
+  const apiKey = env.RESEND_API_KEY?.trim();
+  const from = env.MAGIC_LINK_FROM?.trim();
+  if (!apiKey) throw new AppError("not_configured", "RESEND_API_KEY is not set.");
+  if (!from) throw new AppError("not_configured", "MAGIC_LINK_FROM is not set.");
+
+  let response: Response;
+  try {
+    response = await fetchFn(RESEND_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ from, to: [email.to], subject: email.subject, text: email.text, html: email.html }),
+      signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+    });
+  } catch (error) {
+    console.error("[email] Resend request failed:", error instanceof Error ? error.message : error);
+    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE);
+  }
+
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    console.error(`[email] Resend failed (${response.status}): ${detail || response.statusText}`);
+    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE, { provider: "resend", status: response.status });
+  }
+}
+
 /**
  * Resend free-tier sender (100 emails/day, 3,000/month).
  * Requires RESEND_API_KEY and MAGIC_LINK_FROM (e.g.
@@ -120,28 +162,9 @@ export function resendSender(
   return {
     name: "resend",
     async send({ to, url }) {
-      const apiKey = env.RESEND_API_KEY?.trim();
-      const from = env.MAGIC_LINK_FROM?.trim();
-      if (!apiKey) throw new AppError("not_configured", "RESEND_API_KEY is not set.");
-      if (!from) throw new AppError("not_configured", "MAGIC_LINK_FROM is not set.");
-
       const orgName = env.SITE_ORGANISATION?.trim() || "Greenwich Public School P&C";
       const { subject, text, html } = magicLinkEmailBodies(url, orgName);
-
-      const response = await fetchFn(RESEND_API_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ from, to: [to], subject, text, html }),
-        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
-      });
-
-      if (!response.ok) {
-        const detail = (await response.text().catch(() => "")).slice(0, 300);
-        throw new Error(`Resend failed (${response.status}): ${detail || response.statusText}`);
-      }
+      await postToResend(env, fetchFn, { to, subject, text, html });
       return {};
     },
   };
@@ -189,25 +212,7 @@ export function resendEmailTransport(
   return {
     name: "resend",
     async sendEmail({ to, subject, text, html }) {
-      const apiKey = env.RESEND_API_KEY?.trim();
-      const from = env.MAGIC_LINK_FROM?.trim();
-      if (!apiKey) throw new AppError("not_configured", "RESEND_API_KEY is not set.");
-      if (!from) throw new AppError("not_configured", "MAGIC_LINK_FROM is not set.");
-
-      const response = await fetchFn(RESEND_API_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ from, to: [to], subject, text, html }),
-        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
-      });
-
-      if (!response.ok) {
-        const detail = (await response.text().catch(() => "")).slice(0, 300);
-        throw new Error(`Resend failed (${response.status}): ${detail || response.statusText}`);
-      }
+      await postToResend(env, fetchFn, { to, subject, text, html });
       return {};
     },
   };

@@ -154,14 +154,25 @@ const SELECT_LISTINGS = `
 /** Within a category: Featured alphabetically, then the rest alphabetically. Likes never count. */
 const ORDER = `ORDER BY lower(c.name), c.id, featured DESC, lower(r.name), r.name, l.id`;
 
+export interface ListingPage {
+  limit: number;
+  offset: number;
+}
+
 export async function searchPublicListings(
   db: Queryable,
   filters: BrowseFilters = {},
   now: Date = new Date(),
+  page?: ListingPage,
 ): Promise<PublicListing[]> {
   const year = await currentListingYear(db, now);
   const { where, values } = filterClauses(filters, year);
-  const sql = `${SELECT_LISTINGS} ${where} ${ORDER}`;
+  let paging = "";
+  if (page) {
+    values.push(page.limit, page.offset);
+    paging = `LIMIT $${values.length - 1} OFFSET $${values.length}`;
+  }
+  const sql = `${SELECT_LISTINGS} ${where} ${ORDER} ${paging}`;
   const { rows } = await db.query<ListingRow>(sql, values);
   return attachSessions(db, rows);
 }

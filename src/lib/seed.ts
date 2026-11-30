@@ -509,6 +509,7 @@ export const SEED_TABLES = [
   "auth_tokens",
   "auth_sessions",
   "notification_quota",
+  "magic_link_quota",
   "listing_notification_cooldown",
   "calendar_pc_events",
   "calendar_hidden_pc_events",

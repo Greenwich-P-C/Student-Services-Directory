@@ -18,10 +18,19 @@ export function errorResponse(error: unknown): Response {
 /**
  * Reject state-changing requests from other sites. Browsers always send
  * Origin on cross-site POST/PUT/DELETE; the session cookie is also SameSite=Lax.
+ * If something in between strips Origin, the browser's Sec-Fetch-Site header
+ * still marks a request from another origin. A request with neither header
+ * comes from a non-browser client, which a CSRF attack can't drive.
  */
 export function assertSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
-  if (origin === null) return;
+  if (origin === null) {
+    const site = request.headers.get("sec-fetch-site");
+    if (site === "cross-site" || site === "same-site") {
+      throw new AppError("forbidden", "Cross-site request refused.");
+    }
+    return;
+  }
   let originHost: string;
   try {
     originHost = new URL(origin).host;

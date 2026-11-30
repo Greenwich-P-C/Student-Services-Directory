@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configuredEmailTransport, configuredSender, RESEND_API_URL, resendSender } from "@/lib/auth/senders";
+import {
+  configuredEmailTransport,
+  configuredSender,
+  EMAIL_UNAVAILABLE_MESSAGE,
+  RESEND_API_URL,
+  resendSender,
+} from "@/lib/auth/senders";
 import { requestSignIn } from "@/lib/auth/sign-in";
 import { setupTestDb } from "./helpers/db";
 import { NOW } from "./helpers/fixtures";
@@ -102,16 +108,40 @@ describe("Resend sender", () => {
     expect(payload.html).toContain(url.replace(/&/g, "&amp;"));
   });
 
-  it("throws when Resend responds with an error", async () => {
-    const fakeFetch = vi.fn<typeof fetch>(async () => new Response('{"message":"Invalid API key"}', { status: 403 }));
+  it("logs Resend's refusal and throws a safe 503 when Resend responds with an error", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fakeFetch = vi.fn<typeof fetch>(
+      async () => new Response('{"message":"The greenwichpnc.org.au domain is not verified."}', { status: 403 }),
+    );
     const sender = resendSender(
       { RESEND_API_KEY: "re_bad", MAGIC_LINK_FROM: "noreply@greenwichpnc.org.au" },
       fakeFetch,
     );
 
+    const failure = sender.send({
+      to: "parent@example.test",
+      url: "https://greenwichpnc.org.au/auth/verify?token=t",
+      expiresAt: NOW,
+    });
+    await expect(failure).rejects.toMatchObject({ code: "unavailable", status: 503, message: EMAIL_UNAVAILABLE_MESSAGE });
+    const line = String(log.mock.calls[0]?.[0]);
+    expect(line).toContain("Resend failed (403)");
+    expect(line).toContain("not verified");
+    expect(line).not.toContain("parent@example.test");
+    log.mockRestore();
+  });
+
+  it("treats a network failure or timeout the same way", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fakeFetch = vi.fn<typeof fetch>(async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    const transport = configuredEmailTransport({ RESEND_API_KEY: "re_x", MAGIC_LINK_FROM: "noreply@example.test" }, fakeFetch);
     await expect(
-      sender.send({ to: "parent@example.test", url: "https://greenwichpnc.org.au/auth/verify?token=t", expiresAt: NOW }),
-    ).rejects.toThrow(/Resend failed \(403\)/);
+      transport.sendEmail({ to: "admin@example.test", subject: "s", text: "t", html: "h" }),
+    ).rejects.toMatchObject({ code: "unavailable" });
+    expect(String(log.mock.calls[0]?.[0])).toContain("Resend request failed");
+    log.mockRestore();
   });
 });
 

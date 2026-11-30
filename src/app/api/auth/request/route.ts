@@ -1,4 +1,4 @@
-import { requestSignIn } from "@/lib/auth/sign-in";
+import { requestSignIn, requesterAddress } from "@/lib/auth/sign-in";
 import { getDb } from "@/lib/db/pool";
 import { json, readJson, route } from "@/lib/http";
 
@@ -11,6 +11,7 @@ export const POST = route(async (request: Request) => {
   await requestSignIn(getDb(), {
     email: typeof body.email === "string" ? body.email : "",
     next: body.next,
+    requester: requesterAddress(request.headers),
   });
   return json({ ok: true });
 });
