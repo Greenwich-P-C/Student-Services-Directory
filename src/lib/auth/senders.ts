@@ -126,16 +126,26 @@ export function deliveryOutcome(error: unknown): DeliveryOutcome | undefined {
   return delivery === "refused" || delivery === "unknown" ? delivery : undefined;
 }
 
-/** Provider error bodies can quote the recipient; keep addresses out of the logs. */
-function redactAddresses(text: string): string {
-  return text.replace(/[^\s"'<>(),;:[\]]+@[^\s"'<>(),;:[\]]+/g, "[address]");
+/**
+ * Provider error text can quote the recipient; keep it out of the logs. The
+ * known recipient goes first (any case, plain or JSON-escaped), then any
+ * whitespace-free run containing "@". Applied to the whole text before it is
+ * shortened, so a cut can't leave part of an address behind.
+ */
+export function redactForLog(text: string, recipient: string, maxLength = 300): string {
+  let out = text.slice(0, 20_000);
+  for (const form of [recipient, JSON.stringify(recipient).slice(1, -1)]) {
+    if (form) out = out.replace(new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[address]");
+  }
+  return out.replace(/\S*@\S*/g, "[address]").slice(0, maxLength);
 }
 
 /**
  * POST one email to Resend. A refusal or network failure is logged here with
  * Resend's status and message (addresses redacted), then surfaces as a 503
  * with a safe message, so a misconfigured domain shows up in the logs instead
- * of as an anonymous 500.
+ * of as an anonymous 500. Only a 4xx answer means Resend definitely did not
+ * send; after a 5xx, timeout or dropped connection it may have.
  */
 async function postToResend(
   env: Env,
@@ -161,14 +171,20 @@ async function postToResend(
   } catch (error) {
     // A timeout or dropped connection can follow an accepted send.
     const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    console.error(`[email] Resend request failed, delivery unknown: ${redactAddresses(reason)}`);
+    console.error(`[email] Resend request failed, delivery unknown: ${redactForLog(reason, email.to)}`);
     throw new AppError("unavailable", EMAIL_UNCONFIRMED_MESSAGE, { delivery: "unknown" });
   }
 
   if (!response.ok) {
-    const detail = redactAddresses((await response.text().catch(() => "")).slice(0, 300));
-    console.error(`[email] Resend failed (${response.status}): ${detail || response.statusText}`);
-    throw new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE, { delivery: "refused" });
+    const body = await response.text().catch(() => "");
+    const detail = redactForLog(body || response.statusText, email.to);
+    const refused = response.status >= 400 && response.status < 500;
+    console.error(
+      `[email] Resend failed (${response.status}${refused ? "" : ", delivery unknown"}): ${detail}`,
+    );
+    throw refused
+      ? new AppError("unavailable", EMAIL_UNAVAILABLE_MESSAGE, { delivery: "refused" })
+      : new AppError("unavailable", EMAIL_UNCONFIRMED_MESSAGE, { delivery: "unknown" });
   }
 }
 

@@ -144,6 +144,12 @@ export async function issueMagicLinkToken(
 
     // Always taken after the per-email lock, so the two can't deadlock.
     await client.query("SELECT pg_advisory_xact_lock($1)", [MAGIC_LINK_QUOTA_LOCK_KEY]);
+    // Housekeeping: drop tokens that expired more than a day ago. It runs
+    // before the reservation inside this transaction, so if it fails or the
+    // request dies waiting on it, nothing has been reserved.
+    await client.query("DELETE FROM auth_tokens WHERE expires_at < $1", [
+      new Date(now.getTime() - 24 * 60 * 60 * 1000),
+    ]);
     if (requesterHash) {
       const { rows: fromRequester } = await client.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM auth_tokens WHERE requester_hash = $1 AND created_at > $2",
@@ -177,11 +183,8 @@ export async function issueMagicLinkToken(
       [day],
     );
   });
-  // Housekeeping: drop tokens that expired more than a day ago. The link is
-  // already reserved, so a failure here must not stop it being sent.
-  await db
-    .query("DELETE FROM auth_tokens WHERE expires_at < $1", [new Date(now.getTime() - 24 * 60 * 60 * 1000)])
-    .catch((error: unknown) => console.error("[auth] expired sign-in link cleanup failed:", error));
+  // Nothing may run between this commit and the send except building the URL,
+  // which requestSignIn guards with a withdrawal.
   return { email, token: bearerFor(secret, email), expiresAt };
 }
 

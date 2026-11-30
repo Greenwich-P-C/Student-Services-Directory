@@ -221,6 +221,18 @@ describe("magic-link tokens", () => {
     expect((await completeSignIn(db.pool, tokenFrom(delivered[0]!.url), NOW))?.email).toBe("maybe@example.test");
   });
 
+  it("drops links that expired over a day ago when issuing a new one", async () => {
+    const lastWeek = new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const stale = await issueMagicLinkToken(db.pool, "old@example.test", lastWeek);
+    const recent = await issueMagicLinkToken(db.pool, "recent@example.test", new Date(NOW.getTime() - 60 * 60 * 1000));
+    await issueMagicLinkToken(db.pool, "new@example.test", NOW);
+    const { rows } = await db.pool.query<{ token_hash: Buffer }>("SELECT token_hash FROM auth_tokens");
+    const kept = rows.map((r) => r.token_hash.toString("hex"));
+    expect(kept).not.toContain(bearerSecretHash(stale.token)!.toString("hex"));
+    expect(kept).toContain(bearerSecretHash(recent.token)!.toString("hex"));
+    expect(kept).toHaveLength(2);
+  });
+
   it("withdraws the link when building its URL fails before anything is sent", async () => {
     const sender = fakeSender();
     await expect(

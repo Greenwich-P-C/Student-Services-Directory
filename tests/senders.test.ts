@@ -5,6 +5,7 @@ import {
   deliveryOutcome,
   EMAIL_UNAVAILABLE_MESSAGE,
   EMAIL_UNCONFIRMED_MESSAGE,
+  redactForLog,
   RESEND_API_URL,
   resendSender,
 } from "@/lib/auth/senders";
@@ -142,6 +143,35 @@ describe("Resend sender", () => {
     expect(line).not.toContain("parent@example.test");
     expect(line).toContain("[address]");
     log.mockRestore();
+  });
+
+  it("treats a 5xx answer as an unknown outcome, and a 4xx as a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const env = { RESEND_API_KEY: "re_x", MAGIC_LINK_FROM: "noreply@example.test" };
+    const message = { to: "admin@example.test", subject: "s", text: "t", html: "h" };
+    for (const [status, delivery] of [
+      [504, "unknown"],
+      [500, "unknown"],
+      [429, "refused"],
+      [422, "refused"],
+    ] as const) {
+      const transport = configuredEmailTransport(env, vi.fn<typeof fetch>(async () => new Response("", { status })));
+      await expect(transport.sendEmail(message)).rejects.toMatchObject({ details: { delivery } });
+    }
+    log.mockRestore();
+  });
+
+  it("keeps every form of the recipient out of the logged provider text", () => {
+    const to = "o'neil.family+kids@example.test";
+    const body = JSON.stringify({ message: `Invalid \`to\` field: ${to.toUpperCase()} and ${to}` });
+    const logged = redactForLog(body, to);
+    // The whole address goes, including the part before an apostrophe.
+    expect(logged.toLowerCase()).not.toContain("o'");
+    expect(logged).not.toContain("example.test");
+    // An address cut by the length limit leaves no fragment behind.
+    const cut = redactForLog(`${"x".repeat(290)} someone.else@example.test`, to);
+    expect(cut).not.toMatch(/someone/);
+    expect(redactForLog("Service Unavailable", to)).toBe("Service Unavailable");
   });
 
   it("reports a timeout as an unknown outcome, since Resend may have sent it", async () => {
