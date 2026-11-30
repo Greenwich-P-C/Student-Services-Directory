@@ -48,7 +48,7 @@ function magicLinkEmailBodies(url: string, orgName: string): { subject: string; 
   ].join("\n");
   const safeOrg = escapeHtml(orgName);
   const safeUrl = escapeHtml(url);
-  const crestUrl = escapeHtml(new URL("/pc-email-logo.png?v=3", url).href);
+  const crestUrl = escapeHtml(new URL("/pc-email-logo.png?v=4", url).href);
   // Match the directory masthead and paper palette with inline styles for email clients.
   const html = `<!doctype html>
 <html lang="en">

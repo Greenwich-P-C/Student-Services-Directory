@@ -63,3 +63,11 @@ and serves the project's production domain. Open the directory and query
 
 Production migrations may require a coordinated deployment. Check schema
 compatibility before rolling back.
+
+Keep privately managed website artwork in the live database's `site_artwork`
+table. Configure that project's build command as
+`npm run db:migrate && npm run db:apply-artwork && npm run build`. A build
+requires every artwork file in its set. Rehearsals use the bundled placeholders
+with the default build command.
+When replacing artwork, bump `STATIC_ARTWORK_VERSION` and, if the share
+image changes, rename its file and update its references and redirects.

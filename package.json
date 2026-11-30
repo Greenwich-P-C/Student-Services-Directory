@@ -23,6 +23,7 @@
     "test:watch": "vitest",
     "e2e": "node --import tsx e2e/prepare.ts && playwright test",
     "db:migrate": "node --env-file-if-exists=.env.local --import tsx scripts/migrate.ts",
+    "db:apply-artwork": "node --env-file-if-exists=.env.local --import tsx scripts/apply-site-artwork.ts",
     "db:seed": "node --env-file-if-exists=.env.local --import tsx scripts/seed.ts",
     "db:seed:missing": "node --env-file-if-exists=.env.local --import tsx scripts/seed.ts --add-missing",
     "db:local": "sh scripts/pg-local.sh"

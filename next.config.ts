@@ -23,7 +23,7 @@ const nextConfig: NextConfig = {
     return [
       { source: "/pc-logo.webp", headers: STATIC_ASSET_HEADERS },
       { source: "/pc-logo-96.webp", headers: STATIC_ASSET_HEADERS },
-      { source: "/directory-share-v3.png", headers: STATIC_ASSET_HEADERS },
+      { source: "/directory-share-v4.png", headers: STATIC_ASSET_HEADERS },
       { source: "/listing-artwork/:path*", headers: STATIC_ASSET_HEADERS },
       { source: "/listing-logos/:path*", headers: STATIC_ASSET_HEADERS },
       // The sign-in link's URL carries its token, so only the origin may go
@@ -34,8 +34,9 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
-      { source: "/opengraph-image.png", destination: "/directory-share-v3.png", permanent: true },
-      { source: "/directory-share-v2.png", destination: "/directory-share-v3.png", permanent: true },
+      { source: "/opengraph-image.png", destination: "/directory-share-v4.png", permanent: true },
+      { source: "/directory-share-v2.png", destination: "/directory-share-v4.png", permanent: true },
+      { source: "/directory-share-v3.png", destination: "/directory-share-v4.png", permanent: true },
     ];
   },
   experimental: {

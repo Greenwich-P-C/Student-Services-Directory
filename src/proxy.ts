@@ -90,7 +90,7 @@ export function proxy(request: NextRequest) {
   const imageSuffix = "/opengraph-image";
   const isPublicListing = Boolean(publishedListingId(pathname));
   const isPublicImage =
-    pathname === "/directory-share-v3.png" ||
+    pathname === "/directory-share-v4.png" ||
     (pathname.endsWith(imageSuffix) && Boolean(publishedListingId(pathname.slice(0, -imageSuffix.length))));
   const isCrawlMeta = pathname === "/sitemap.xml" || pathname === "/robots.txt";
 
@@ -116,7 +116,7 @@ export function proxy(request: NextRequest) {
   } else {
     response = NextResponse.next();
     if (!hasTestClock) {
-      if (pathname === "/directory-share-v3.png" || pathname === "/robots.txt") {
+      if (pathname === "/directory-share-v4.png" || pathname === "/robots.txt") {
         cdnCacheControl = PUBLIC_STATIC_CDN_CACHE;
       } else if (pathname === "/sitemap.xml") {
         cdnCacheControl = PUBLIC_REVALIDATE_ONLY_CACHE;
@@ -137,5 +137,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Match pages, share images, sitemap and robots. Skip framework internals, API and other static files.
-  matcher: ["/((?!_next/|api/|.+\\.\\w+$).*)", "/directory-share-v3.png", "/sitemap.xml", "/robots.txt"],
+  matcher: ["/((?!_next/|api/|.+\\.\\w+$).*)", "/directory-share-v4.png", "/sitemap.xml", "/robots.txt"],
 };

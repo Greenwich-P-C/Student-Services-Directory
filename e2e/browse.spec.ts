@@ -523,7 +523,7 @@ test("favicon, Open Graph share card, sitemap, robots, indexing guard and JSON-L
   }
 
   // Favicon, icon, apple-icon, and 1200x630 Open Graph image all return HTTP 200.
-  for (const asset of ["/favicon.ico", "/icon.svg", "/apple-icon.png", "/directory-share-v3.png", "/opengraph-image.png"]) {
+  for (const asset of ["/favicon.ico", "/icon.svg", "/apple-icon.png", "/directory-share-v4.png", "/opengraph-image.png"]) {
     const res = await request.get(asset);
     expect(res.status(), asset).toBe(200);
     expect((await res.body()).length, asset).toBeGreaterThan(100);
@@ -549,12 +549,12 @@ test("favicon, Open Graph share card, sitemap, robots, indexing guard and JSON-L
     "href", indexed ? /^https:\/\/greenwichpnc\.org\.au\/?$/ : /^http:\/\/127\.0\.0\.1:\d+\/?$/,
   );
   await expect(page).toHaveTitle("After-school activities & holiday programs in Greenwich");
-  await expect(page.locator('head meta[property="og:image"]')).toHaveAttribute("content", /\/directory-share-v3\.png$/);
+  await expect(page.locator('head meta[property="og:image"]')).toHaveAttribute("content", /\/directory-share-v4\.png$/);
   await expect(page.locator('head meta[property="og:type"]')).toHaveAttribute("content", "website");
   await expect(page.locator('head meta[property="og:site_name"]')).toHaveAttribute("content", "Greenwich Public School P&C");
   await expect(page.locator('head meta[property="og:image:width"]')).toHaveAttribute("content", "1200");
   await expect(page.locator('head meta[property="og:image:height"]')).toHaveAttribute("content", "630");
-  await expect(page.locator('head meta[name="twitter:image"]')).toHaveAttribute("content", /\/directory-share-v3\.png$/);
+  await expect(page.locator('head meta[name="twitter:image"]')).toHaveAttribute("content", /\/directory-share-v4\.png$/);
   await expect(page.locator('head meta[name="google-site-verification"]')).toHaveAttribute("content", "test-search-console-verification");
   await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute(
     "content",
@@ -572,7 +572,7 @@ test("favicon, Open Graph share card, sitemap, robots, indexing guard and JSON-L
     expect(crawler.headers()["x-robots-tag"]).toBe(noindexHeader);
     const head = (await crawler.text()).split("</head>")[0];
     expect(head).toContain('name="twitter:card" content="summary_large_image"');
-    expect(head).toMatch(/property="og:image"[^>]+\/opengraph-image\?v=3/);
+    expect(head).toMatch(/property="og:image"[^>]+\/opengraph-image\?v=4/);
   }
   await page.goto(`/listings/${pianoId}`);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", new RegExp(`/listings/${pianoId}$`));
@@ -584,10 +584,12 @@ test("favicon, Open Graph share card, sitemap, robots, indexing guard and JSON-L
   expect(image.status()).toBe(200);
   expect(image.headers()["content-type"]).toContain("image/png");
   expect(image.headers()["x-robots-tag"]).toBe(noindexHeader);
-  expect((await request.get("/directory-share-v3.png")).headers()["x-robots-tag"]).toBe(noindexHeader);
-  const oldShareUrl = await request.get("/opengraph-image.png", { maxRedirects: 0 });
-  expect(oldShareUrl.status()).toBe(308);
-  expect(oldShareUrl.headers().location).toMatch(/\/directory-share-v3\.png$/);
+  expect((await request.get("/directory-share-v4.png")).headers()["x-robots-tag"]).toBe(noindexHeader);
+  for (const path of ["/opengraph-image.png", "/directory-share-v2.png", "/directory-share-v3.png"]) {
+    const oldShareUrl = await request.get(path, { maxRedirects: 0 });
+    expect(oldShareUrl.status()).toBe(308);
+    expect(oldShareUrl.headers().location).toMatch(/\/directory-share-v4\.png$/);
+  }
   const detailDesc = await page.locator('meta[name="description"]').getAttribute("content");
   expect(detailDesc).not.toContain("Premium upgrade waiting.");
   const detailJsonLd = JSON.parse((await page.locator('script[type="application/ld+json"]').first().textContent())!);
@@ -668,10 +670,10 @@ test("public pages, static assets and APIs serve CDN-cacheable headers and head 
 
     // Versioned static artwork carries 1-year browser + CDN cache headers.
     for (const asset of [
-      "/pc-logo.webp?v=3",
-      "/pc-logo-96.webp?v=3",
-      "/listing-artwork/scouts.webp?v=3",
-      "/listing-artwork/md/scouts.webp?v=3",
+      "/pc-logo.webp?v=4",
+      "/pc-logo-96.webp?v=4",
+      "/listing-artwork/scouts.webp?v=4",
+      "/listing-artwork/md/scouts.webp?v=4",
     ]) {
       const assetRes = await anonContext.request.get(asset);
       expect(assetRes.status(), asset).toBe(200);
@@ -684,7 +686,7 @@ test("public pages, static assets and APIs serve CDN-cacheable headers and head 
     expect(apiRes.status()).toBe(200);
     expect(apiRes.headers()["cache-control"]).toBe("no-store");
 
-    const ogRes = await anonContext.request.get(`/listings/${swimId}/opengraph-image?v=3`);
+    const ogRes = await anonContext.request.get(`/listings/${swimId}/opengraph-image?v=4`);
     expect(ogRes.status()).toBe(200);
     expect(ogRes.headers()["cache-control"]).toBe("public, max-age=0, must-revalidate");
   } finally {
@@ -826,7 +828,7 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     expect((await freshAnonContext.request.get(upperListingUrl)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/listings/${listingId}`)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/api/listings/${listingId}`)).status()).toBe(404);
-    expect((await freshAnonContext.request.get(`/listings/${listingId}/opengraph-image?v=3`)).status()).toBe(404);
+    expect((await freshAnonContext.request.get(`/listings/${listingId}/opengraph-image?v=4`)).status()).toBe(404);
   } finally {
     await adminContext.close();
     await warmContext.close();

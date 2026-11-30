@@ -157,7 +157,7 @@ describe("proxy routing and CDN cache headers", () => {
       "public",
     );
     expect(
-      proxy(new NextRequest("https://greenwichpnc.org.au/directory-share-v3.png")).headers.get("cdn-cache-control"),
+      proxy(new NextRequest("https://greenwichpnc.org.au/directory-share-v4.png")).headers.get("cdn-cache-control"),
     ).toContain("public");
   });
 
