@@ -148,7 +148,7 @@ export default async function WhatsAppSignInPage({
           Send it from the phone number the P&amp;C has for you. The code works once and expires in 10 minutes. Only
           send a code shown on your own screen, never one someone else gives you: it would sign them in as you.
         </p>
-        <WhatsAppWaiter next={next} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
+        <WhatsAppWaiter next={next} code={pending.code} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
       </section>
       {emailLink}
 

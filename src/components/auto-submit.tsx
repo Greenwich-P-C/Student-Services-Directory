@@ -4,6 +4,8 @@ import { useEffect, useRef } from "react";
 
 /** How long one tab's start blocks another tab from starting its own. */
 const CLAIM_MS = 8000;
+/** How many times one tab waits for another before starting anyway. */
+const MAX_WAITS = 3;
 
 /**
  * Submits the enclosing form once, as soon as the page loads, so a person
@@ -15,7 +17,8 @@ const CLAIM_MS = 8000;
  * both started, each would show its own code while only the last cookie
  * counts. So a tab claims the start in localStorage first; a tab that finds
  * a fresh claim waits for the other's cookie, then reloads to show the same
- * code. Without storage it just submits.
+ * code. Without storage it just submits. If two tabs still both start, the
+ * waiting page notices its code was replaced and reloads (WhatsAppWaiter).
  */
 export function AutoSubmit({ claimKey }: { claimKey: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -27,9 +30,17 @@ export function AutoSubmit({ claimKey }: { claimKey: string }) {
     if (!form) return;
     let claimedElsewhere = false;
     try {
+      // Each tab waits at most MAX_WAITS times, however the claim changes.
+      const waits = Number(window.sessionStorage.getItem(`${claimKey}:waits`) ?? 0);
       const claimedAt = Number(window.localStorage.getItem(claimKey) ?? 0);
-      claimedElsewhere = Date.now() - claimedAt < CLAIM_MS;
-      if (!claimedElsewhere) window.localStorage.setItem(claimKey, String(Date.now()));
+      const age = Date.now() - claimedAt;
+      claimedElsewhere = waits < MAX_WAITS && age >= 0 && age < CLAIM_MS;
+      if (claimedElsewhere) {
+        window.sessionStorage.setItem(`${claimKey}:waits`, String(waits + 1));
+      } else {
+        window.sessionStorage.removeItem(`${claimKey}:waits`);
+        window.localStorage.setItem(claimKey, String(Date.now()));
+      }
     } catch {
       // Storage blocked: start as usual.
     }

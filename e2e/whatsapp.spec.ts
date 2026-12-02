@@ -107,6 +107,32 @@ test("the QR code follows the input device, not the window width", async ({ brow
   }
 });
 
+test("two tabs opened at once end up showing the same code", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "one browser context is enough");
+  const context = await browser.newContext({
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    const [a, b] = await Promise.all([context.newPage(), context.newPage()]);
+    await Promise.all([a.goto("/sign-in"), b.goto("/sign-in")]);
+    // Only the browser's latest code counts, so both tabs settle on it.
+    await expect
+      .poll(
+        async () => {
+          const codes = await Promise.all(
+            [a, b].map((p) => p.getByTestId("whatsapp-code").innerText({ timeout: 2000 }).catch(() => "")),
+          );
+          return codes[0] !== "" && codes[0] === codes[1];
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a WhatsApp parent sent to provider pages is asked to sign in with email", async ({ page, context }, testInfo) => {
   await signInAsParent(context, phones(testInfo).parent);
   await page.goto("/business");
@@ -119,9 +145,9 @@ test("an admin signed in with WhatsApp opens the admin console", async ({ page, 
   // One admin number for the run, so only one project can hold it.
   test.skip(who(testInfo) !== "desktop", "The admin WhatsApp number belongs to the desktop project.");
   await db().query(
-    `INSERT INTO admins (email, added_by, phone_hash, phone_set_at)
-     VALUES ('wa-admin@example.test', 'e2e', $1, now() - interval '1 minute')
-     ON CONFLICT (email) DO UPDATE SET phone_hash = EXCLUDED.phone_hash, phone_set_at = EXCLUDED.phone_set_at`,
+    `INSERT INTO admins (email, added_by, phone_hash, phone_set_seq)
+     VALUES ('wa-admin@example.test', 'e2e', $1, nextval('whatsapp_proof_seq'))
+     ON CONFLICT (email) DO UPDATE SET phone_hash = EXCLUDED.phone_hash, phone_set_seq = EXCLUDED.phone_set_seq`,
     [hashPhone(E2E_PHONES.admin)],
   );
   await signInAsParent(context, E2E_PHONES.admin);

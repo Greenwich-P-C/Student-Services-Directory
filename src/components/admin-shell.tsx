@@ -21,8 +21,11 @@ export function AdminShell({
   headerActions,
   flash,
   children,
+  returnTo,
 }: {
   current: string;
+  /** The page to come back to after signing in, when it isn't the tab itself. */
+  returnTo?: string;
   isAdmin: boolean;
   title: string;
   lede?: React.ReactNode;
@@ -46,7 +49,7 @@ export function AdminShell({
           <p>
             A P&amp;C admin whose WhatsApp number was just added: sign out, then sign in again with WhatsApp. An
             earlier WhatsApp sign-in doesn&rsquo;t count. You can also{" "}
-            <Link href={`/sign-in/email?next=${encodeURIComponent(current)}`} prefetch={false}>
+            <Link href={`/sign-in/email?next=${encodeURIComponent(returnTo ?? current)}`} prefetch={false}>
               sign in with your admin email
             </Link>
             .

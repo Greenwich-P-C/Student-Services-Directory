@@ -111,15 +111,12 @@ export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date
 
 /**
  * A Cookie header for a fresh WhatsApp session for `phone`, as if its code was
- * issued at `provedAt` (default: `now`) and collected at `now`.
+ * issued just now: it takes the next proof sequence value, so it counts as
+ * after any admin number set before this call.
  */
-export async function phoneCookieFor(
-  db: pg.Pool,
-  phone: string,
-  now: Date = new Date(),
-  provedAt: Date = now,
-): Promise<string> {
-  const { secret } = await createPhoneSession(db, hashPhone(phone), now, provedAt);
+export async function phoneCookieFor(db: pg.Pool, phone: string, now: Date = new Date()): Promise<string> {
+  const { rows } = await db.query<{ seq: number }>("SELECT nextval('whatsapp_proof_seq') AS seq");
+  const { secret } = await createPhoneSession(db, hashPhone(phone), now, rows[0]!.seq);
   return `${SESSION_COOKIE}=${secret}`;
 }
 

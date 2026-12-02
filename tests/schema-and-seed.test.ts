@@ -77,14 +77,14 @@ describe("schema", () => {
       "whatsapp_sign_ins",
     ]);
     expect(hashed.every((r) => r.data_type === "bytea")).toBe(true);
-    // admins.phone_set_at and auth_sessions.phone_proved_at are timestamps, not numbers.
+    // admins.phone_set_seq and auth_sessions.phone_proof_seq are sequence values, not numbers.
     expect(all.filter((c) => /child|class|phone/.test(c) && !c.endsWith(".phone_hash")).sort()).toEqual([
-      "admins.phone_set_at",
-      "auth_sessions.phone_proved_at",
+      "admins.phone_set_seq",
+      "auth_sessions.phone_proof_seq",
       "listing_revisions.contact_phone",
     ]);
-    for (const column of ["phone_set_at", "phone_proved_at"]) {
-      expect(rows.find((r) => r.column_name === column)?.data_type).toBe("timestamp with time zone");
+    for (const column of ["phone_set_seq", "phone_proof_seq"]) {
+      expect(rows.find((r) => r.column_name === column)?.data_type).toBe("bigint");
     }
   });
 
