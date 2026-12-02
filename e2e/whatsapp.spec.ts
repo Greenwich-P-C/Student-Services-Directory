@@ -30,6 +30,7 @@ test("a parent signs in by sending a code from WhatsApp, then likes", async ({ p
   await page.getByRole("button", { name: "I’ve sent it" }).click();
   await expect(page.locator(".flash-error")).toContainText("hasn’t arrived yet");
   await expect(page).toHaveURL(/\/sign-in\/whatsapp/);
+  await capture(page, testInfo, "06e-whatsapp-not-arrived", "WhatsApp sign-in: 'I've sent it' pressed before the message arrived");
 
   // No business number in the E2E run, so stand in for Meta's webhook.
   const simulate = page.getByTestId("whatsapp-simulate");
