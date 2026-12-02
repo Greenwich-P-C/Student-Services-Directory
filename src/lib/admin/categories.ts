@@ -7,10 +7,34 @@ export interface Category {
   name: string;
 }
 
+export interface CategoryWithUsage extends Category {
+  listingCount: number;
+}
+
 /** Categories businesses can choose from. Archived ones are left out. */
 export async function listCategories(db: Queryable): Promise<Category[]> {
   const { rows } = await db.query<Category>(
     "SELECT id, name FROM categories WHERE archived_at IS NULL ORDER BY lower(name), id",
+  );
+  return rows;
+}
+
+/** Active categories with the count of non-deleted listings whose live or pending revision uses each. */
+export async function listCategoriesWithUsage(db: Queryable): Promise<CategoryWithUsage[]> {
+  const { rows } = await db.query<CategoryWithUsage>(
+    `SELECT c.id,
+            c.name,
+            COALESCE((
+              SELECT count(DISTINCT r.listing_id)::int
+                FROM listing_revisions r
+                JOIN listings l ON l.id = r.listing_id
+               WHERE r.category_id = c.id
+                 AND l.deleted_at IS NULL
+                 AND (r.status = 'pending' OR r.id = l.live_revision_id)
+            ), 0) AS "listingCount"
+       FROM categories c
+      WHERE c.archived_at IS NULL
+      ORDER BY lower(c.name), c.id`,
   );
   return rows;
 }

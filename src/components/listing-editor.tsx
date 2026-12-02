@@ -1,9 +1,13 @@
 "use client";
 
-import { useActionState, useCallback, useState } from "react";
+import { useActionState, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { saveListingAction, type EditorState } from "@/app/actions/business";
 import { ImageCropUploader } from "@/components/image-crop-uploader";
 import type { RegistrationWindow } from "@/lib/listings/registration";
+
+const emptySubscribe = () => () => {};
+/** Matches the 20-session cap enforced by `listingInputSchema` / `adminListingInputSchema` (`src/lib/listings/input.ts`). */
+const MAX_SESSION_ROWS = 20;
 
 export interface EditorSession {
   weekday: number | null;
@@ -40,7 +44,6 @@ export interface EditorInitial {
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const YEARS = Array.from({ length: 13 }, (_, y) => ({ value: String(y), label: y === 0 ? "Kindergarten" : `Year ${y}` }));
-const SPARE_ROWS = 2;
 
 const FIELD_LABELS: Record<string, string> = {
   name: "Name",
@@ -94,6 +97,15 @@ export function ListingEditor({
 }) {
   const [state, action, pending] = useActionState<EditorState, FormData>(serverAction ?? saveListingAction, {});
   const [uploadingSlots, setUploadingSlots] = useState<Record<string, boolean>>({});
+  const baseRows = Math.min(MAX_SESSION_ROWS, Math.max(initial.sessions.length, 1));
+  const ssrRows = Math.min(MAX_SESSION_ROWS, Math.max(initial.sessions.length + 2, 3));
+  const [revealedRows, setRevealedRows] = useState(baseRows);
+  const hydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+  const formRef = useRef<HTMLFormElement>(null);
   const onSlotUploading = useCallback((slot: string, active: boolean) => {
     setUploadingSlots((prev) => (prev[slot] === active ? prev : { ...prev, [slot]: active }));
   }, []);
@@ -102,16 +114,79 @@ export function ListingEditor({
   const v = state.values;
   const text = (key: string, fallback: string | null | undefined) => (v ? (v[key] ?? "") : (fallback ?? ""));
   const checked = (key: string, fallback: boolean) => (v ? v[key] === "on" : fallback);
-  const rows = Math.max(initial.sessions.length, 1) + SPARE_ROWS;
+  // Always keep SSR spare rows mounted across hydration so delayed JS never discards typed values.
+  const rows = Math.min(MAX_SESSION_ROWS, Math.max(ssrRows, revealedRows));
   const err = (key: string) => state.fieldErrors?.[key]?.[0];
   const describedBy = (key: string, hint?: boolean) =>
     [err(key) ? `${key}-error` : null, hint ? `${key}-hint` : null].filter(Boolean).join(" ") || undefined;
   const isAdmin = mode === "admin";
+  const saveBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    const spares = form.querySelectorAll<HTMLFieldSetElement>('fieldset[data-spare-row="true"]');
+    for (const fs of spares) {
+      const idx = Number(fs.dataset.rowIndex);
+      if (Number.isFinite(idx) && idx < revealedRows) {
+        fs.hidden = false;
+        continue;
+      }
+      const hasInput = Array.from(fs.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")).some(
+        (el) => {
+          if (el.tagName === "SELECT") {
+            if (el.name.endsWith("-period")) return el.value !== "" && el.value !== "term";
+            return el.value !== "" && el.value !== "none";
+          }
+          return el.value.trim() !== "";
+        },
+      );
+      if (!hasInput) {
+        fs.hidden = true;
+      }
+    }
+  }, [state.attempt, revealedRows]);
+
+  function handleAddSession() {
+    const form = formRef.current;
+    const firstHidden = form?.querySelector<HTMLFieldSetElement>('fieldset[data-spare-row="true"][hidden]');
+    if (firstHidden) {
+      firstHidden.hidden = false;
+      const idx = Number(firstHidden.dataset.rowIndex);
+      setRevealedRows((n) => Math.min(MAX_SESSION_ROWS, Math.max(n + 1, Number.isFinite(idx) ? idx + 1 : n + 1)));
+      return;
+    }
+    setRevealedRows((n) => Math.min(MAX_SESSION_ROWS, Math.max(n, rows) + 1));
+  }
+
+  const handleFocusCapture = useCallback(
+    (event: React.FocusEvent<HTMLFormElement>) => {
+      if (!isAdmin) return;
+      const target = event.target as HTMLElement | null;
+      const bar = saveBarRef.current;
+      if (!target || !bar || bar.contains(target)) return;
+      const barRect = bar.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const safeBottom = barRect.top - 16;
+      if (targetRect.bottom > safeBottom) {
+        window.scrollBy({ top: targetRect.bottom - safeBottom, behavior: "smooth" });
+      }
+    },
+    [isAdmin],
+  );
 
   return (
     // React resets a form after its action runs, and <select> ignores a changed
     // defaultValue, so remount after each failed attempt to restore every field.
-    <form key={state.attempt ?? 0} action={action} className="form" encType="multipart/form-data" noValidate>
+    <form
+      ref={formRef}
+      key={state.attempt ?? 0}
+      action={action}
+      className="form"
+      encType="multipart/form-data"
+      noValidate
+      onFocusCapture={handleFocusCapture}
+    >
       {listingId && <input type="hidden" name="listingId" value={listingId} />}
       {isAdmin && <input type="hidden" name="expectedLiveRevisionId" value={expectedLiveRevisionId ?? ""} />}
       {isAdmin && <input type="hidden" name="expectedPendingRevisionId" value={expectedPendingRevisionId ?? ""} />}
@@ -171,7 +246,11 @@ export function ListingEditor({
               <label htmlFor="registrationUrl">Club registration link</label>
               <input id="registrationUrl" name="registrationUrl" type="url" maxLength={500} defaultValue={text("registrationUrl", initial.registration?.url)} />
             </div>
-            <p className="hint">Add the dates you know. The listing stays visible outside registration dates. You can leave sessions blank if the schedule is still to come.</p>
+            <p className="hint">
+              {isAdmin
+                ? "Add known registration dates. The listing stays visible outside registration dates. Sessions can be left blank if the schedule is still to come."
+                : "Add the dates you know. The listing stays visible outside registration dates. You can leave sessions blank if the schedule is still to come."}
+            </p>
           </div>
         </div>
         <div className="field">
@@ -264,7 +343,7 @@ export function ListingEditor({
         <label className="check">
           <input type="checkbox" name="notForProfit" defaultChecked={checked("notForProfit", initial.notForProfit)} />
           <span>
-            We are a not-for-profit.
+            {isAdmin ? "This provider is a not-for-profit." : "We are a not-for-profit."}
           </span>
         </label>
       </div>
@@ -278,7 +357,11 @@ export function ListingEditor({
           slot="logo"
           fieldName="logoMediaId"
           label="Logo (square, 256×256)"
-          hint="Shown beside your listing title. Without one we show your initials."
+          hint={
+            isAdmin
+              ? "Shown beside the listing title. Without one, initials are shown."
+              : "Shown beside your listing title. Without one we show your initials."
+          }
           initialMediaId={text("logoMediaId", initial.logoMediaId) || null}
           listingId={isAdmin ? listingId : undefined}
           onUploadingChange={(active) => onSlotUploading("logo", active)}
@@ -287,7 +370,11 @@ export function ListingEditor({
           slot="banner"
           fieldName="bannerMediaId"
           label="Banner (wide, 960×300)"
-          hint="Shown at the top of your listing card and social share preview."
+          hint={
+            isAdmin
+              ? "Shown at the top of the listing card and social share preview."
+              : "Shown at the top of your listing card and social share preview."
+          }
           initialMediaId={text("bannerMediaId", initial.bannerMediaId) || null}
           listingId={isAdmin ? listingId : undefined}
           onUploadingChange={(active) => onSlotUploading("banner", active)}
@@ -334,11 +421,17 @@ export function ListingEditor({
         <label className="check">
           <input type="checkbox" name="byAppointment" defaultChecked={checked("byAppointment", initial.byAppointment)} />
           <span>
-            <strong>By appointment.</strong> Families book a time with you, so your listing shows for any day or time
-            filter. Sessions still need a location, and transport if you offer it.
+            <strong>By appointment.</strong>{" "}
+            {isAdmin
+              ? "Families book a time with the provider, so the listing shows for any day or time filter. Sessions still need a location, and transport if offered."
+              : "Families book a time with you, so your listing shows for any day or time filter. Sessions still need a location, and transport if you offer it."}
           </span>
         </label>
-        <p className="hint">Add each regular session. Leave spare rows blank. Any walking bus or pickup is run by you, not the school or P&amp;C.</p>
+        <p className="hint">
+          {isAdmin
+            ? "Add each regular session. Leave spare rows blank. Any walking bus or pickup is run by the provider, not the school or P&C."
+            : "Add each regular session. Leave spare rows blank. Any walking bus or pickup is run by you, not the school or P&C."}
+        </p>
         {err("sessions") && <p className="error-text">{err("sessions")}</p>}
         {Array.from({ length: rows }, (_, i) => {
           const s = initial.sessions[i];
@@ -346,7 +439,12 @@ export function ListingEditor({
           // Preserve unstated (null) period on existing sessions instead of silently turning it into "term" (#12).
           const defaultPeriod = s ? (s.period ?? "") : "term";
           return (
-            <fieldset className="session-row" key={i}>
+            <fieldset
+              className="session-row"
+              key={i}
+              data-spare-row={i >= baseRows ? "true" : undefined}
+              data-row-index={i}
+            >
               <legend>
                 Session {i + 1}
                 {i > 0 && !s ? " (optional)" : ""}
@@ -390,8 +488,12 @@ export function ListingEditor({
                   <label htmlFor={key("transport")}>Getting there</label>
                   <select id={key("transport")} name={key("transport")} defaultValue={text(key("transport"), s?.transport ?? "none")}>
                     <option value="none">Families bring their children</option>
-                    <option value="walking_bus">Walking bus from school (run by you)</option>
-                    <option value="pickup">Pickup from school (run by you)</option>
+                    <option value="walking_bus">
+                      {isAdmin ? "Walking bus from school (run by provider)" : "Walking bus from school (run by you)"}
+                    </option>
+                    <option value="pickup">
+                      {isAdmin ? "Pickup from school (run by provider)" : "Pickup from school (run by you)"}
+                    </option>
                   </select>
                 </div>
               </div>
@@ -402,6 +504,17 @@ export function ListingEditor({
             </fieldset>
           );
         })}
+        {hydrated && revealedRows < MAX_SESSION_ROWS && (
+          <div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              onClick={handleAddSession}
+            >
+              + Add another session
+            </button>
+          </div>
+        )}
       </div>
 
       {isAdmin ? (
@@ -444,7 +557,7 @@ export function ListingEditor({
         </div>
       )}
 
-      <div className="actions-row">
+      <div ref={isAdmin ? saveBarRef : undefined} className={`actions-row ${isAdmin ? "editor-save-bar" : ""}`}>
         {isAdmin ? (
           hasPending ? (
             <>

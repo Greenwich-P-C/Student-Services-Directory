@@ -276,6 +276,24 @@ test("an admin replaces the parent list from the family form CSV, then adds and 
   }
 });
 
+test("a section scrolled to the top of an admin page stays clear of the sticky toolbar", async ({ browser }, testInfo) => {
+  const admin = await asAdmin(browser, testInfo);
+  try {
+    await admin.page.goto("/admin/allowlist");
+    const heading = admin.page.getByRole("heading", { name: "Upload the family form export" });
+    await heading.evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
+    const toolbar = await admin.page.locator(".admin-toolbar").boundingBox();
+    const target = await heading.boundingBox();
+    expect(toolbar).not.toBeNull();
+    expect(target).not.toBeNull();
+    // The page really scrolled, and the heading starts below the toolbar rather than behind it.
+    expect(await admin.page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    expect(target!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height);
+  } finally {
+    await admin.context.close();
+  }
+});
+
 test("admin categories and admin list", async ({ browser }, testInfo) => {
   const admin = await asAdmin(browser, testInfo);
   await admin.page.goto("/admin/categories");
@@ -286,9 +304,8 @@ test("admin categories and admin list", async ({ browser }, testInfo) => {
   await capture(admin.page, testInfo, "16-admin-categories", "Admin categories: add, rename, remove or archive");
   await admin.page.getByRole("button", { name: `Remove ${category}` }).click();
   await expect(admin.page.getByRole("status")).toContainText("Category deleted");
-  // A category in use is refused.
-  await admin.page.getByRole("button", { name: "Remove Sport" }).click();
-  await expect(admin.page.locator(".flash-error")).toContainText("Listings still use this category");
+  // A category in use can't be removed.
+  await expect(admin.page.getByRole("button", { name: "Remove Sport" })).toBeDisabled();
 
   await admin.page.goto("/admin/admins");
   await expect(admin.page.getByText("You", { exact: true })).toBeVisible();
