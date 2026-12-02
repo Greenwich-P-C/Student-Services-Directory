@@ -1,6 +1,6 @@
 /* Sticky Greenwich P&C admin sub-toolbar (mirrors .browse-toolbar) */
-/* Keep scrolled-to targets clear of the toolbar (about 104px tall on a phone). */
-html:has(.admin-toolbar) { scroll-padding-top: 112px; }
+/* Keep scrolled-to targets clear of the toolbar (113px tall on a 390px phone, with 44px controls). */
+html:has(.admin-toolbar) { scroll-padding-top: 124px; }
 .admin-toolbar {
   position: sticky;
   top: 0;
