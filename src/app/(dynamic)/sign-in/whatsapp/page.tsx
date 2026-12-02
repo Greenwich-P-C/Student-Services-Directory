@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { simulateWhatsAppAction, startWhatsAppAction } from "@/app/actions/auth";
+import { AutoSubmit } from "@/components/auto-submit";
 import { WhatsAppQr } from "@/components/whatsapp-qr";
 import { WhatsAppWaiter } from "@/components/whatsapp-waiter";
 import { redirect } from "next/navigation";
@@ -47,6 +48,17 @@ export default async function WhatsAppSignInPage({
   const businessNumber = whatsAppBusinessNumber();
   const simulate = whatsAppSimulationEnabled();
 
+  // Providers sign in by email; P&C admins can too, as a backup.
+  const emailLink = (
+    <p className="muted" style={{ marginTop: 14 }}>
+      Listing a business, or a P&amp;C admin who can&rsquo;t use WhatsApp?{" "}
+      <Link href={withNext("/sign-in/email", next)} prefetch={false}>
+        Sign in with email
+      </Link>
+      .
+    </p>
+  );
+
   if (!businessNumber && !simulate) {
     return (
       <div className="page page-narrow">
@@ -59,11 +71,15 @@ export default async function WhatsAppSignInPage({
             Back to the directory
           </Link>
         </p>
+        {emailLink}
       </div>
     );
   }
 
   if (!pending) {
+    // Start a code straight away unless one just expired or the limit was hit:
+    // then the person asks again, so an idle tab can't keep making codes.
+    const autoStart = params.expired !== "1" && params.busy !== "1";
     return (
       <div className="page page-narrow">
         <h1>Sign in with WhatsApp</h1>
@@ -83,12 +99,14 @@ export default async function WhatsAppSignInPage({
         </p>
         <form action={startWhatsAppAction} className="form box">
           <input type="hidden" name="next" value={next} />
+          {autoStart && <AutoSubmit claimKey="ssd-whatsapp-start" />}
           <div>
             <button className="btn" type="submit">
               Get a sign-in code
             </button>
           </div>
         </form>
+        {emailLink}
       </div>
     );
   }
@@ -127,10 +145,12 @@ export default async function WhatsAppSignInPage({
           <q>{message}</q>
         </p>
         <p className="hint">
-          Send it from the phone number the P&amp;C has for you. The code works once and expires in 10 minutes.
+          Send it from the phone number the P&amp;C has for you. The code works once and expires in 10 minutes. Only
+          send a code shown on your own screen, never one someone else gives you: it would sign them in as you.
         </p>
-        <WhatsAppWaiter next={next} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
+        <WhatsAppWaiter next={next} code={pending.code} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
       </section>
+      {emailLink}
 
       {simulate && (
         <form action={simulateWhatsAppAction} className="form box" data-testid="whatsapp-simulate">

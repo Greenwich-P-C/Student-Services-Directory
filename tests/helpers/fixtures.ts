@@ -109,9 +109,14 @@ export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date
   return `${SESSION_COOKIE}=${secret}`;
 }
 
-/** A Cookie header for a fresh WhatsApp parent session for `phone`. */
+/**
+ * A Cookie header for a fresh WhatsApp session for `phone`, as if its code was
+ * issued just now: it takes the next proof sequence value, so it counts as
+ * after any admin number set before this call.
+ */
 export async function phoneCookieFor(db: pg.Pool, phone: string, now: Date = new Date()): Promise<string> {
-  const { secret } = await createPhoneSession(db, hashPhone(phone), now);
+  const { rows } = await db.query<{ seq: number }>("SELECT nextval('whatsapp_proof_seq') AS seq");
+  const { secret } = await createPhoneSession(db, hashPhone(phone), now, rows[0]!.seq);
   return `${SESSION_COOKIE}=${secret}`;
 }
 

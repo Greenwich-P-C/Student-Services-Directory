@@ -18,7 +18,8 @@ export const POST = route(async (request: Request) => {
     headers.append("set-cookie", clearPendingWhatsAppCookieHeader());
     return json({ status: "signed-in" }, { headers });
   }
-  if (result.status === "pending") return json({ status: "pending" });
+  // The code lets a tab tell when another tab of this browser replaced its code.
+  if (result.status === "pending") return json({ status: "pending", code: result.code });
   // Expired. Leave the pending cookie alone: another tab may have just
   // replaced it with a new code, and it expires by itself. If this browser
   // already holds a parent session, the sign-in worked elsewhere.

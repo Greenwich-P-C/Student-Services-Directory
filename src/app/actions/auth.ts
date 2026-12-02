@@ -54,7 +54,10 @@ export async function finishSignInAction(form: FormData): Promise<void> {
   const next = safeNextPath(formString(form, "next"));
   const h = await headers();
   const signedIn = await completeSignIn(getDb(), token, requestNow(h));
-  if (!signedIn) redirect("/sign-in?expired=1");
+  // Keep the destination, so a fresh link still goes where the old one would have.
+  if (!signedIn) {
+    redirect(next === "/" ? "/sign-in/email?expired=1" : `/sign-in/email?next=${encodeURIComponent(next)}&expired=1`);
+  }
   await setSessionCookie(signedIn.sessionSecret);
   redirect(next);
 }

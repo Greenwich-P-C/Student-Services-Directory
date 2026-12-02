@@ -13,7 +13,7 @@ export const POST = idRoute(async (request: Request, id: string) => {
   const admin = await requireAdmin(db, request.headers);
   const parsed = bodySchema.safeParse(await readJson(request));
   if (!parsed.success) throw new AppError("bad_request", "Pass { featured: true | false }.");
-  await setListingFeatured(db, admin.email, id, parsed.data.featured);
+  await setListingFeatured(db, admin.adminEmail, id, parsed.data.featured);
   revalidatePublicDirectory(id);
   return json({ ok: true, featured: parsed.data.featured });
 });

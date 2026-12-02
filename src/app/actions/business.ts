@@ -22,7 +22,7 @@ export interface EditorState {
 /** Create a listing or submit an edit. Both wait for an admin's approval. */
 export async function saveListingAction(prev: EditorState, form: FormData): Promise<EditorState> {
   const { db, now, viewer } = await requestContext();
-  if (!isEmailViewer(viewer)) redirect("/sign-in?next=/business&use=email");
+  if (!isEmailViewer(viewer)) redirect("/sign-in/email?next=/business&use=email");
   const listingId = typeof form.get("listingId") === "string" ? (form.get("listingId") as string) : "";
   const values = formValues(form);
   try {
@@ -69,7 +69,7 @@ export async function saveListingAction(prev: EditorState, form: FormData): Prom
 /** Immediately soft-delete an owned listing and withdraw any pending revision. */
 export async function deleteListingAction(form: FormData) {
   const { db, now, viewer } = await requestContext();
-  if (!isEmailViewer(viewer)) redirect("/sign-in?next=/business&use=email");
+  if (!isEmailViewer(viewer)) redirect("/sign-in/email?next=/business&use=email");
   const listingId = typeof form.get("listingId") === "string" ? (form.get("listingId") as string) : "";
   await deleteOwnListing(db, viewer.email, listingId, now);
   revalidatePublicDirectory(listingId);

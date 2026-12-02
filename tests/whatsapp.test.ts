@@ -139,7 +139,7 @@ describe("WhatsApp sign-in", () => {
   it("signs a browser in once the code arrives from WhatsApp, and only once", async () => {
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     expect(started.code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
-    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "pending" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "pending", code: started.code });
 
     expect(await recordWhatsAppMessage(db.pool, { from: "61491570006", text: signInMessageText(started.code) }, NOW)).toBe(
       "matched",
@@ -150,7 +150,11 @@ describe("WhatsApp sign-in", () => {
     const result = await collectWhatsAppSignIn(db.pool, started.cookie, NOW);
     expect(result.status).toBe("signed-in");
     if (result.status !== "signed-in") return;
-    expect(await sessionIdentity(db.pool, result.sessionSecret, NOW)).toEqual({ kind: "phone", phoneHash: hashPhone(PARENT) });
+    expect(await sessionIdentity(db.pool, result.sessionSecret, NOW)).toEqual({
+      kind: "phone",
+      phoneHash: hashPhone(PARENT),
+      proofSeq: expect.any(Number),
+    });
     // A phone session has no email, and the email reader refuses it.
     expect(await sessionEmail(db.pool, result.sessionSecret, NOW)).toBeNull();
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "expired" });
@@ -296,7 +300,7 @@ describe("collect route", () => {
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     const cookie = `${WHATSAPP_PENDING_COOKIE}=${started.cookie}`;
     const pending = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }));
-    expect(await pending.json()).toEqual({ status: "pending" });
+    expect(await pending.json()).toEqual({ status: "pending", code: started.code });
 
     await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW);
     const done = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }));
@@ -363,14 +367,14 @@ describe("Meta webhook", () => {
     expect((await webhook(signed(payload, "wrong-secret"))).status).toBe(401);
     vi.stubEnv("WHATSAPP_APP_SECRET", "");
     expect((await webhook(signed(payload))).status).toBe(501);
-    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending", code: started.code });
   });
 
   it("matches a signed message's code, replies once when a token is set, and ignores other numbers", async () => {
     const started = await startWhatsAppSignIn(db.pool, CALLER, new Date());
     // Sent to a different business number on the same app: ignored.
     expect((await webhook(signed(webhookPayload("61491570006", started.code, "999")))).status).toBe(200);
-    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending", code: started.code });
 
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
@@ -404,7 +408,7 @@ describe("Meta webhook", () => {
     const payload = webhookPayload("61491570006", started.code);
     delete (payload.entry[0]!.changes[0]!.value.messages[0] as { timestamp?: string }).timestamp;
     expect((await webhook(signed(payload))).status).toBe(200);
-    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending", code: started.code });
   });
 
   it("stops replying at the free allowance cap over any 32 UTC days, and signs in anyway", async () => {
@@ -522,7 +526,8 @@ describe("migration 0013", () => {
         [randomBytes(32), hashEmail("owner@example.test"), randomBytes(32)],
       );
 
-      expect(await migrate(url, MIGRATIONS_DIR, env, NOW)).toEqual(["0013_whatsapp_parent_sign_in.sql"]);
+      // Later migrations may follow; 0013 runs first.
+      expect((await migrate(url, MIGRATIONS_DIR, env, NOW))[0]).toBe("0013_whatsapp_parent_sign_in.sql");
 
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_phones")).rows[0].n).toBe(0);

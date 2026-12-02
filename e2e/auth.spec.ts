@@ -3,10 +3,22 @@ import { issueMagicLinkToken } from "../src/lib/auth/tokens";
 import { NOW } from "./env";
 import { capture, db, who } from "./helpers";
 
+test("signing in shows a WhatsApp code straight away; providers reach the email form on its own page", async ({ page }, testInfo) => {
+  await page.goto("/sign-in?next=%2Fcalendar");
+  // No extra step: the code and its QR come up at once.
+  await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=%2Fcalendar$/);
+  await expect(page.getByTestId("whatsapp-code")).toBeVisible();
+  await expect(page.getByLabel("Email address")).toHaveCount(0);
+  await capture(page, testInfo, "06-sign-in", "Sign-in: the WhatsApp code at once, with a link to email sign-in");
+  await page.getByRole("link", { name: "Sign in with email" }).click();
+  await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fcalendar$/);
+  await expect(page.getByRole("heading", { name: "Sign in with email" })).toBeVisible();
+});
+
 test("requesting a sign-in link sends to check-your-email and never reveals the link on screen", async ({ page }, testInfo) => {
-  await page.goto("/sign-in");
-  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-  await capture(page, testInfo, "06-sign-in", "Sign-in: email form, who needs to sign in");
+  await page.goto("/sign-in/email");
+  await expect(page.getByRole("heading", { name: "Sign in with email" })).toBeVisible();
+  await capture(page, testInfo, "06b-sign-in-email", "Email sign-in for providers, and admins as a backup");
   await page.getByLabel("Email address").fill(`default-${who(testInfo)}@example.test`);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page).toHaveURL(/\/sign-in\/check$/);
@@ -40,6 +52,11 @@ test("an expired or reused link asks for a new one", async ({ page }) => {
   await page.goto("/auth/verify?token=not-a-real-token-xxxxxxxxxxxxxxxxxxxxxxx");
   await expect(page.getByRole("heading", { name: "Finish signing in" })).toBeVisible();
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page).toHaveURL(/\/sign-in\?expired=1$/);
+  await expect(page).toHaveURL(/\/sign-in\/email\?expired=1$/);
   await expect(page.locator(".flash-error")).toContainText("expired or was already used");
+
+  // A link for a specific page keeps that page for the next attempt.
+  await page.goto("/auth/verify?token=not-a-real-token-xxxxxxxxxxxxxxxxxxxxxxx&next=%2Fadmin%2Flistings");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fadmin%2Flistings&expired=1$/);
 });

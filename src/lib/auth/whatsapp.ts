@@ -209,7 +209,7 @@ export async function recordWhatsAppMessage(
 
 export type CollectResult =
   | { status: "signed-in"; sessionSecret: string; expiresAt: Date }
-  | { status: "pending" }
+  | { status: "pending"; code: string }
   | { status: "expired" };
 
 /**
@@ -225,17 +225,19 @@ export async function collectWhatsAppSignIn(
 ): Promise<CollectResult> {
   const pending = await pendingWhatsAppSignIn(db, cookie, now);
   if (!pending) return { status: "expired" };
-  if (!pending.matched) return { status: "pending" };
+  if (!pending.matched) return { status: "pending", code: pending.code };
   const parts = splitPendingCookie(cookie)!;
   return withTransaction(db, async (client): Promise<CollectResult> => {
-    const { rows } = await client.query<{ phone_hash: Buffer }>(
+    const { rows } = await client.query<{ phone_hash: Buffer; proof_seq: number }>(
       `DELETE FROM whatsapp_sign_ins
         WHERE browser_hash = $1 AND phone_hash IS NOT NULL AND expires_at > $2
-        RETURNING phone_hash`,
+        RETURNING phone_hash, proof_seq`,
       [hashSecret(parts.secret), now],
     );
     if (!rows[0]) return { status: "expired" };
-    const session = await createPhoneSession(client, rows[0].phone_hash, now);
+    // The session keeps its code's place in the proof sequence, not when it
+    // was collected: admin rights need a code issued after the number was set.
+    const session = await createPhoneSession(client, rows[0].phone_hash, now, rows[0].proof_seq);
     return { status: "signed-in", sessionSecret: session.secret, expiresAt: session.expiresAt };
   });
 }

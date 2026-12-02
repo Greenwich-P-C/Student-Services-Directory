@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { capture, listingIdByName, phones, signInAsParent } from "./helpers";
+import { hashPhone } from "../src/lib/phone";
+import { E2E_PHONES } from "./env";
+import { capture, db, listingIdByName, phones, signInAsParent, who } from "./helpers";
 
 /** The QR image's accessible name, so a check can't pass on the caption alone. */
 const QR_IMAGE = "QR code that opens WhatsApp with your sign-in message";
@@ -9,8 +11,8 @@ test("a parent signs in by sending a code from WhatsApp, then likes", async ({ p
   await page.goto(`/listings/${id}`);
   await page.getByRole("link", { name: "Sign in to like" }).click();
   await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=/);
-  await page.getByRole("button", { name: "Get a sign-in code" }).click();
-
+  // The code comes up by itself: no "Get a sign-in code" step with JavaScript on.
+  await expect(page.getByTestId("whatsapp-code")).toBeVisible();
   const code = await page.getByTestId("whatsapp-code").innerText();
   expect(code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
   await expect(page.getByText(`Sign me in to the directory: ${code}`)).toBeVisible();
@@ -54,7 +56,7 @@ test("WhatsApp sign-in works without JavaScript through the I've-sent-it button"
   try {
     const page = await context.newPage();
     await page.goto("/sign-in");
-    await page.getByRole("button", { name: "Sign in with WhatsApp" }).click();
+    await page.getByRole("button", { name: "Get a sign-in code" }).click();
     await expect(page.getByTestId("whatsapp-code")).toBeVisible();
     // The QR code is drawn on the server, so it is in the page without JavaScript;
     // CSS shows it on the desktop and hides it on the touch phone.
@@ -92,7 +94,6 @@ test("the QR code follows the input device, not the window width", async ({ brow
     try {
       const page = await context.newPage();
       await page.goto("/sign-in/whatsapp");
-      await page.getByRole("button", { name: "Get a sign-in code" }).click();
       await expect(page.getByTestId("whatsapp-code")).toBeVisible();
       const qr = page.getByTestId("whatsapp-qr");
       await expect(qr).toHaveCount(1);
@@ -106,9 +107,59 @@ test("the QR code follows the input device, not the window width", async ({ brow
   }
 });
 
+test("two tabs opened at once end up showing the same code", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "one browser context is enough");
+  const context = await browser.newContext({
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    const [a, b] = await Promise.all([context.newPage(), context.newPage()]);
+    await Promise.all([a.goto("/sign-in"), b.goto("/sign-in")]);
+    // Only the browser's latest code counts, so both tabs settle on it.
+    await expect
+      .poll(
+        async () => {
+          const codes = await Promise.all(
+            [a, b].map((p) => p.getByTestId("whatsapp-code").innerText({ timeout: 2000 }).catch(() => "")),
+          );
+          return codes[0] !== "" && codes[0] === codes[1];
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a WhatsApp parent sent to provider pages is asked to sign in with email", async ({ page, context }, testInfo) => {
   await signInAsParent(context, phones(testInfo).parent);
   await page.goto("/business");
-  await expect(page).toHaveURL(/\/sign-in\?next=%2Fbusiness&use=email$/);
-  await expect(page.getByRole("status")).toContainText("Providers and P&C admins sign in with email");
+  await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fbusiness&use=email$/);
+  await expect(page.getByRole("status")).toContainText("Provider pages need an email sign-in");
+  await expect(page.getByLabel("Email address")).toBeVisible();
+});
+
+test("an admin signed in with WhatsApp opens the admin console", async ({ page, context }, testInfo) => {
+  // One admin number for the run, so only one project can hold it.
+  test.skip(who(testInfo) !== "desktop", "The admin WhatsApp number belongs to the desktop project.");
+  await db().query(
+    `INSERT INTO admins (email, added_by, phone_hash, phone_set_seq)
+     VALUES ('wa-admin@example.test', 'e2e', $1, nextval('whatsapp_proof_seq'))
+     ON CONFLICT (email) DO UPDATE SET phone_hash = EXCLUDED.phone_hash, phone_set_seq = EXCLUDED.phone_set_seq`,
+    [hashPhone(E2E_PHONES.admin)],
+  );
+  await signInAsParent(context, E2E_PHONES.admin);
+  await page.goto("/admin/admins");
+  await expect(page.getByRole("heading", { name: "Admins", exact: true })).toBeVisible();
+  await expect(page.getByText("Signed in with WhatsApp")).toBeVisible();
+  const row = page.locator(".admin-entity-row", { hasText: "wa-admin@example.test" });
+  await expect(row).toContainText("Signs in with WhatsApp or email");
+  await expect(row.getByText("You", { exact: true })).toBeVisible();
+  await capture(page, testInfo, "wa-admin-console", "Admins page, opened by an admin signed in with WhatsApp");
+
+  // Provider pages still need an email sign-in.
+  await page.goto("/business");
+  await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fbusiness&use=email$/);
 });

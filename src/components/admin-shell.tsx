@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { signOut } from "@/app/actions/auth";
 import "@/app/(dynamic)/admin/admin.css";
 import { AdminNav, type AdminTab } from "@/components/admin-nav";
 
@@ -20,8 +21,11 @@ export function AdminShell({
   headerActions,
   flash,
   children,
+  returnTo,
 }: {
   current: string;
+  /** The page to come back to after signing in, when it isn't the tab itself. */
+  returnTo?: string;
   isAdmin: boolean;
   title: string;
   lede?: React.ReactNode;
@@ -39,13 +43,26 @@ export function AdminShell({
           </span>
           <h1>Admins only</h1>
           <p className="lede">
-            This part of the directory is for Greenwich Public School P&amp;C admins. Your signed-in email isn&rsquo;t
-            on the admin list.
+            This part of the directory is for Greenwich Public School P&amp;C admins. This sign-in isn&rsquo;t on the
+            admin list.
+          </p>
+          <p>
+            A P&amp;C admin whose WhatsApp number was just added: sign out, then sign in again with WhatsApp. An
+            earlier WhatsApp sign-in doesn&rsquo;t count. You can also{" "}
+            <Link href={`/sign-in/email?next=${encodeURIComponent(returnTo ?? current)}`} prefetch={false}>
+              sign in with your admin email
+            </Link>
+            .
           </p>
           <div className="actions-row">
             <Link className="btn" href="/">
               Back to the directory
             </Link>
+            <form action={signOut}>
+              <button className="btn btn-secondary" type="submit">
+                Sign out
+              </button>
+            </form>
           </div>
         </div>
       </div>
