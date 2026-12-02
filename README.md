@@ -55,6 +55,10 @@ the owners merge or close these.
   `scripts/deploy/vercel-cli`, gets one `vercel-cli` PR for any update. After
   merging it, run a rehearsal dispatch before the next production deploy.
 
+Dependabot proposes a release only once it is 7 days old, which gives the
+ecosystem time to catch and pull a broken or compromised release. The cooldown
+covers version updates only and never delays a Dependabot security update.
+
 Dependabot never merges. Its PRs run the same required checks as any other PR,
 so read the results before merging.
 
