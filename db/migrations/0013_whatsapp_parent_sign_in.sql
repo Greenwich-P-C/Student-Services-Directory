@@ -63,8 +63,11 @@ CREATE INDEX whatsapp_sign_ins_caller_idx ON whatsapp_sign_ins (caller_hash, cre
 
 -- The optional "You're signed in" reply is a WhatsApp service message. Meta
 -- charges for service messages past a monthly free allowance per business
--- number, so replies stop for the rest of the UTC month at a cap below it.
+-- number, and its month follows the WhatsApp account's time zone. Replies
+-- are counted per UTC day and capped over any 32 consecutive UTC days, which
+-- covers a calendar month in every time zone, so no Meta month can pass the
+-- cap. Rows older than that are deleted as replies are sent.
 CREATE TABLE whatsapp_reply_quota (
-  utc_month date PRIMARY KEY CHECK (extract(day FROM utc_month) = 1),
+  utc_day date PRIMARY KEY,
   replies_sent integer NOT NULL DEFAULT 0 CHECK (replies_sent >= 0)
 );

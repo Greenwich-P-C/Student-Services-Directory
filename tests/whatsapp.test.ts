@@ -24,6 +24,7 @@ import {
   WHATSAPP_CALLER_LIMIT,
   WHATSAPP_CLOCK_SKEW_S,
   WHATSAPP_REPLY_MONTHLY_CAP,
+  WHATSAPP_REPLY_WINDOW_DAYS,
   reserveReply,
   WHATSAPP_CODE_TTL_MS,
   hashCaller,
@@ -407,21 +408,35 @@ describe("Meta webhook", () => {
     expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending" });
   });
 
-  it("stops replying for the month at the free allowance cap, and signs in anyway", async () => {
+  it("stops replying at the free allowance cap over any 32 UTC days, and signs in anyway", async () => {
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    const month = `${new Date().toISOString().slice(0, 7)}-01`;
-    await db.pool.query("INSERT INTO whatsapp_reply_quota (utc_month, replies_sent) VALUES ($1, $2)", [
-      month,
-      WHATSAPP_REPLY_MONTHLY_CAP,
+    // Replies sent 31 days ago still count: a Meta month in the account's
+    // time zone can span that many UTC days.
+    const now = new Date();
+    const day = (offset: number) => new Date(now.getTime() - offset * 86_400_000).toISOString().slice(0, 10);
+    await db.pool.query("INSERT INTO whatsapp_reply_quota (utc_day, replies_sent) VALUES ($1, $2), ($3, 1)", [
+      day(WHATSAPP_REPLY_WINDOW_DAYS - 1),
+      WHATSAPP_REPLY_MONTHLY_CAP - 1,
+      day(0),
     ]);
-    const started = await startWhatsAppSignIn(db.pool, CALLER, new Date());
+    const started = await startWhatsAppSignIn(db.pool, CALLER, now);
     expect((await webhook(signed(webhookPayload("61491570006", started.code)))).status).toBe(200);
     expect(fetchMock).not.toHaveBeenCalled();
     expect((await collectWhatsAppSignIn(db.pool, started.cookie)).status).toBe("signed-in");
-    // A new UTC month starts a new allowance.
-    expect(await reserveReply(db.pool, new Date("2099-01-01T00:00:00Z"))).toBe(true);
+    // A day later the oldest day leaves the window and replies resume.
+    expect(await reserveReply(db.pool, new Date(now.getTime() + 86_400_000))).toBe(true);
+  });
+
+  it("never reserves more replies than the cap, even when called at once", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => reserveReply(db.pool, NOW)),
+    );
+    expect(results.filter(Boolean)).toHaveLength(20);
+    await db.pool.query("UPDATE whatsapp_reply_quota SET replies_sent = $1", [WHATSAPP_REPLY_MONTHLY_CAP - 3]);
+    const capped = await Promise.all(Array.from({ length: 10 }, () => reserveReply(db.pool, NOW)));
+    expect(capped.filter(Boolean)).toHaveLength(3);
   });
 
   it("still signs in when the courtesy reply fails", async () => {

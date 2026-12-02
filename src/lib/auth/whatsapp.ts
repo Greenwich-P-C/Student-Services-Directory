@@ -312,23 +312,37 @@ export function confirmationText(orgName: string): string {
 }
 
 /**
- * Replies per UTC month. Meta doesn't charge for the first 1,000 service
- * messages a month per business number (pricing from 1 October 2026), so
- * the cap stays well under that and the reply never costs anything.
+ * Replies allowed in any WHATSAPP_REPLY_WINDOW_DAYS consecutive UTC days.
+ * Meta doesn't charge for the first 1,000 service messages a month per
+ * business number (pricing from 1 October 2026). Its month follows the
+ * WhatsApp account's time zone; a calendar month in any time zone fits in 32
+ * consecutive UTC days, so no Meta month can see more replies than this, and
+ * the reply never costs anything.
  */
 export const WHATSAPP_REPLY_MONTHLY_CAP = 900;
+export const WHATSAPP_REPLY_WINDOW_DAYS = 32;
 
-/** Take one reply from this UTC month's allowance. False once it is used up. */
-export async function reserveReply(db: Queryable, now: Date = new Date()): Promise<boolean> {
-  const month = `${now.toISOString().slice(0, 7)}-01`;
-  const { rows } = await db.query(
-    `INSERT INTO whatsapp_reply_quota (utc_month, replies_sent) VALUES ($1, 1)
-     ON CONFLICT (utc_month) DO UPDATE SET replies_sent = whatsapp_reply_quota.replies_sent + 1
-       WHERE whatsapp_reply_quota.replies_sent < $2
-     RETURNING replies_sent`,
-    [month, WHATSAPP_REPLY_MONTHLY_CAP],
-  );
-  return rows.length > 0;
+/**
+ * Take one reply from the allowance. False once the last 32 UTC days hold
+ * the cap. A reservation counts even if the send then fails: the safe side.
+ */
+export async function reserveReply(db: pg.Pool, now: Date = new Date()): Promise<boolean> {
+  const day = now.toISOString().slice(0, 10);
+  return withTransaction(db, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(727005)");
+    await client.query("DELETE FROM whatsapp_reply_quota WHERE utc_day < $1::date - 60", [day]);
+    const { rows } = await client.query<{ n: number }>(
+      "SELECT coalesce(sum(replies_sent), 0)::int AS n FROM whatsapp_reply_quota WHERE utc_day > $1::date - $2::int",
+      [day, WHATSAPP_REPLY_WINDOW_DAYS],
+    );
+    if ((rows[0]?.n ?? 0) >= WHATSAPP_REPLY_MONTHLY_CAP) return false;
+    await client.query(
+      `INSERT INTO whatsapp_reply_quota (utc_day, replies_sent) VALUES ($1, 1)
+       ON CONFLICT (utc_day) DO UPDATE SET replies_sent = whatsapp_reply_quota.replies_sent + 1`,
+      [day],
+    );
+    return true;
+  });
 }
 
 /**
@@ -338,7 +352,7 @@ export async function reserveReply(db: Queryable, now: Date = new Date()): Promi
  * are set, and only while this month's free allowance lasts (reserveReply).
  */
 export async function sendSignInConfirmation(
-  db: Queryable,
+  db: pg.Pool,
   to: string,
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,

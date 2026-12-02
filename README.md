@@ -186,7 +186,7 @@ Set these in the Vercel project's environment settings.
 | `WHATSAPP_APP_SECRET` | The Meta app's App Secret. The webhook checks every post's `X-Hub-Signature-256` against it and answers 501 without it. |
 | `WHATSAPP_VERIFY_TOKEN` | A long random string. Enter the same value as the webhook's verify token in the Meta app. |
 | `WHATSAPP_PHONE_NUMBER_ID` | The business number's Phone number ID from WhatsApp Manager. The webhook ignores messages to any other number, and the optional reply comes from this one. |
-| `WHATSAPP_ACCESS_TOKEN` | Optional. A system user access token with `whatsapp_business_messaging`. When set, a parent whose code matched gets a free "You're signed in" reply. Leave it unset to send nothing. |
+| `WHATSAPP_ACCESS_TOKEN` | Optional. A system user access token with `whatsapp_business_messaging`. When set, a parent whose code matched gets a "You're signed in" reply, capped to stay within Meta's free service-message allowance (see WhatsApp sign-in below). Leave it unset to send nothing. |
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
@@ -274,11 +274,13 @@ matches the code to the waiting browser and signs that browser in. Codes last
 Messages people send to a business are free. The optional reply is a
 free-form service message sent inside the 24-hour window the parent's own
 message opens. From 1 October 2026 Meta charges for service messages past the
-first 1,000 a month per business number, so the app stops replying for the
-rest of the UTC month after 900 (`WHATSAPP_REPLY_MONTHLY_CAP`). Sign-in works
-the same with or without the reply. Check Meta's WhatsApp pricing page before
-setting `WHATSAPP_ACCESS_TOKEN`, and don't send other service messages from
-the same number.
+first 1,000 a month per business number, counted in the WhatsApp account's
+time zone. The app sends at most 900 replies (`WHATSAPP_REPLY_MONTHLY_CAP`) in
+any 32 consecutive UTC days, which covers a month in any time zone, then stops
+replying until older replies leave that window. Sign-in works the same with or
+without the reply. Check Meta's WhatsApp pricing page before setting
+`WHATSAPP_ACCESS_TOKEN`, and don't send other service messages from the same
+number: they share the free allowance.
 
 Each IP address can have 30 codes waiting at once, so parents sharing school
 Wi-Fi can still sign in. New codes stop while 5,000 sign-ins started in the
