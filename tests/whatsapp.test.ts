@@ -546,6 +546,17 @@ describe("migration 0013", () => {
       expect((await client.query("SELECT EXISTS (SELECT 1 FROM allowlist_emails WHERE email_hash = $1) AS p", [oldEmail])).rows).toEqual([{ p: false }]);
       expect((await client.query("SELECT listing_id FROM likes WHERE email_hash = $1 AND listing_id = ANY($2::uuid[])", [oldEmail, [listingId]])).rows).toEqual([]);
       await client.query("DELETE FROM likes WHERE listing_id = $1::uuid AND email_hash = $2", [listingId, oldEmail]);
+      // The old build's like write, verbatim, still parses and runs: it
+      // re-checks the now empty email list, so it inserts nothing and raises
+      // no error, even for a request that passed its check before 0013.
+      const oldLike = await client.query(
+        `INSERT INTO likes (listing_id, email_hash, created_at)
+         SELECT $1, $2, $3
+          WHERE EXISTS (SELECT 1 FROM allowlist_emails WHERE email_hash = $2)
+         ON CONFLICT DO NOTHING`,
+        [listingId, oldEmail, new Date()],
+      );
+      expect(oldLike.rowCount).toBe(0);
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
       // The new build's like survives the old build's queries.
       expect((await client.query("SELECT count(*)::int AS n FROM likes")).rows[0].n).toBe(1);

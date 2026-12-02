@@ -12,11 +12,13 @@
 --
 -- The production build runs migrations before the new code serves, so the
 -- previous build keeps serving on this schema until promotion, and again
--- after a failed build or an Instant Rollback. It still reads
--- allowlist_emails and likes.email_hash, so both stay readable here: the
--- email list is kept but empty, and likes.email_hash becomes a generated copy
--- of phone_hash. The old build then shows zero likes and lets nobody like.
--- A later migration drops both once the cutover is verified.
+-- after a failed build or an Instant Rollback. It still reads and writes
+-- allowlist_emails and likes.email_hash, so this migration only expands: the
+-- email list is kept but empty, and likes.email_hash stays an ordinary column,
+-- now optional, beside the new phone_hash. The old build then shows zero
+-- likes, and its like insert re-checks the empty email list, so it inserts
+-- nothing and never errors. A later migration drops both once the cutover is
+-- verified.
 
 -- Take the locks in the order the old app's like queries open these tables
 -- (likes, then allowlist_emails), so a running old deployment can't deadlock
@@ -31,11 +33,13 @@ CREATE TABLE allowlist_phones (
 TRUNCATE allowlist_emails;
 
 TRUNCATE likes;
-ALTER TABLE likes RENAME COLUMN email_hash TO phone_hash;
-ALTER TABLE likes RENAME CONSTRAINT likes_email_hash_check TO likes_phone_hash_check;
-ALTER INDEX likes_email_hash_idx RENAME TO likes_phone_hash_idx;
--- Read-only copy for the previous build's queries (see above).
-ALTER TABLE likes ADD COLUMN email_hash bytea GENERATED ALWAYS AS (phone_hash) STORED;
+-- A like now belongs to a phone hash. email_hash stays, optional and unused by
+-- this build, so the previous build's queries keep working (see above).
+ALTER TABLE likes DROP CONSTRAINT likes_pkey;
+ALTER TABLE likes ALTER COLUMN email_hash DROP NOT NULL;
+ALTER TABLE likes ADD COLUMN phone_hash bytea NOT NULL CHECK (octet_length(phone_hash) = 32);
+ALTER TABLE likes ADD PRIMARY KEY (listing_id, phone_hash);
+CREATE INDEX likes_phone_hash_idx ON likes (phone_hash);
 
 -- A session belongs to an email (business or admin) or a phone (parent).
 ALTER TABLE auth_sessions ALTER COLUMN email_hash DROP NOT NULL;
