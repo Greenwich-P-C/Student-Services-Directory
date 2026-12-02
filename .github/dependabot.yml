@@ -9,6 +9,11 @@
 #
 # Nothing here auto-merges. Dependabot PRs run the same required checks as
 # any other PR.
+#
+# Every entry waits 7 days after a release before proposing it, so a
+# compromised or broken release has time to be caught and pulled first.
+# Cooldown applies only to version updates and never delays a Dependabot
+# security update.
 version: 2
 
 updates:
@@ -20,6 +25,8 @@ updates:
       time: "06:00"
       timezone: Australia/Sydney
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       nextjs:
         patterns:
@@ -70,6 +77,8 @@ updates:
       time: "06:00"
       timezone: Australia/Sydney
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         patterns:
