@@ -311,6 +311,13 @@ test("tablet drawer applies filters and wider tablets show two cards per row", a
   await expect(drawer).toHaveAttribute("open", "");
   await drawer.getByRole("link", { name: "Close" }).click();
   expect(await cardNames(page)).toEqual(["Thursday Bus Club", "Appointment Bus Tutor"]);
+  const singleCard = page.getByTestId("listing-card").filter({
+    has: page.getByRole("heading", { name: "Thursday Bus Club", exact: true }),
+  });
+  await expect(singleCard).toHaveCSS("display", "grid");
+  expect(await singleCard.evaluate(card => card.getBoundingClientRect().width)).toBeCloseTo(
+    await page.locator('.group[data-category="Sport"] .cards').evaluate(grid => grid.getBoundingClientRect().width),
+  );
   const periods = page.getByRole("navigation", { name: "Activity period" });
   const term = periods.getByRole("link", { name: "Term time" });
   await term.click();

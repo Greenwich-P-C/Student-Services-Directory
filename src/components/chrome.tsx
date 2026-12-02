@@ -41,11 +41,10 @@ export function SiteHeader({ viewer }: { viewer: Viewer | null }) {
           <p className="site-title"><span>Student</span>{" "}<span>services directory</span></p>
         </div>
       </Link>
-      <span className="masthead-marks" aria-hidden="true" />
       <nav className="account" aria-label="Account">
-        {viewer ? (
-          <>
-            <div className="account-links">
+        <div className="account-links">
+          {viewer ? (
+            <>
               {viewer.isAdmin && (
                 <Link className="pill-link" href="/admin" prefetch={false}>
                   Admin
@@ -59,18 +58,18 @@ export function SiteHeader({ viewer }: { viewer: Viewer | null }) {
               <form action={signOut} className="inline-form">
                 <button type="submit">Sign out</button>
               </form>
-            </div>
-            <small>{viewer.email !== null ? `Signed in as ${viewer.email}` : "Signed in with WhatsApp"}</small>
-          </>
-        ) : (
-          <Link className="pill-link masthead-sign-in" href="/sign-in" prefetch={false}>
-            Parent sign-in
+            </>
+          ) : (
+            <Link className="pill-link masthead-sign-in" href="/sign-in" prefetch={false}>
+              Parent sign-in
+            </Link>
+          )}
+          <Link className="pill-link masthead-provider-entry" href="/list-an-activity">
+            List an activity
           </Link>
-        )}
+        </div>
+        {viewer && <small>{viewer.email !== null ? `Signed in as ${viewer.email}` : "Signed in with WhatsApp"}</small>}
       </nav>
-      <Link className="pill-link masthead-provider-entry" href="/list-an-activity">
-        List an activity
-      </Link>
     </header>
   );
 }

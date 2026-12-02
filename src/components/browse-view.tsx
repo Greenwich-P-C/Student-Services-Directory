@@ -248,7 +248,7 @@ export function BrowseView({
               <h2 className="group-h">
                 <span>{category}</span> <small>{plural(items.length, "listing", "listings")}</small>
               </h2>
-              <div className={`cards${items.length === 1 ? " cards-single" : ""}`}>
+              <div className={`cards${items.length === 1 ? " cards-single" : items.length === 2 ? " cards-pair" : ""}`}>
                 {items.map((listing) => (
                   <ListingCard
                     key={listing.id}
