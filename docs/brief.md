@@ -41,7 +41,7 @@ A public directory of student-life services (sport, tutoring, music, languages a
 ### Accounts
 
 - Parents sign in with WhatsApp only (owner decision, 2026-12-01 AEDT). The site shows a short code, and the parent sends it from WhatsApp to the P&C's business number. Meta's webhook gives the sender's number, which signs that browser in. The P&C never messages a parent first, and messages people send to a business are free.
-- Businesses and admins sign in with a magic link sent by email. Admins are the emails on an admin list. An email sign-in can't like listings.
+- Businesses sign in with a magic link sent by email. Admins are the emails on an admin list. Admins sign in with WhatsApp from the number on their admin entry, stored only as a keyed hash like a parent's, and keep the emailed link as a backup (owner decision, 2026-12-02 AEDT). The main sign-in page shows only WhatsApp; the email form has its own page, so parents don't see it. An email sign-in can't like listings.
 - Sessions last a long time, so parents rarely need to sign in again.
 - Cloudflare Zero Trust / Access SSO was removed on 2026-11-26 (AEDT) by owner decision.
 - A business account can own more than one listing.

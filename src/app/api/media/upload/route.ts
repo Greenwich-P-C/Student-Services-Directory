@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { requireEmailViewer } from "@/lib/auth/viewer";
+import { requireViewer } from "@/lib/auth/viewer";
 import { getDb } from "@/lib/db/pool";
 import { AppError } from "@/lib/errors";
 import { json, route } from "@/lib/http";
@@ -13,7 +13,13 @@ import { MEDIA_UPLOAD_MAX_BYTES, parseMediaSlot, uploadMedia } from "@/lib/listi
  */
 export const POST = route(async (request: Request) => {
   const db = getDb();
-  const viewer = await requireEmailViewer(db, request.headers);
+  // Providers upload by email sign-in. An admin may also be signed in with
+  // WhatsApp, and then uploads only for a listing (see listingId below).
+  const viewer = await requireViewer(db, request.headers);
+  const uploaderEmail = viewer.email ?? viewer.adminEmail;
+  if (!uploaderEmail) {
+    throw new AppError("forbidden", "Providers sign in with email. Sign out and sign in with your email.");
+  }
   const url = new URL(request.url);
   const contentType = request.headers.get("content-type") ?? "";
 
@@ -52,8 +58,10 @@ export const POST = route(async (request: Request) => {
     );
     if (rows.length === 0) throw new AppError("not_found", "Listing not found.");
     ownerBusinessId = rows[0]!.business_id;
+  } else if (viewer.email === null) {
+    throw new AppError("forbidden", "Providers sign in with email. Sign out and sign in with your email.");
   }
 
-  const uploaded = await uploadMedia(db, viewer.email, slot, bytes, { ownerBusinessId });
+  const uploaded = await uploadMedia(db, uploaderEmail, slot, bytes, { ownerBusinessId });
   return json({ ok: true, ...uploaded }, { status: 201 });
 });
