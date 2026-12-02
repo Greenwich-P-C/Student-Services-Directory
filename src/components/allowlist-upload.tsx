@@ -124,7 +124,7 @@ export function AllowlistUpload() {
           <div>
             <span className="badge badge-paid">Step 2 of 2 · Not saved yet</span>
             <h2 id="preview-h" style={{ marginTop: 6 }}>
-              Preview ({p.fileName}): nothing is stored yet
+              Preview: nothing is stored yet
             </h2>
           </div>
 

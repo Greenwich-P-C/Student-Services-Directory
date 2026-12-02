@@ -94,6 +94,21 @@ export function computeAllowlistFingerprint(hashes: Iterable<string>): string {
   return digest.digest("hex");
 }
 
+/**
+ * The confirm step must carry the fingerprint its preview was built from.
+ * Without one, `replaceAllowlist` would skip the stale-preview check and
+ * overwrite changes made since the preview, so the confirm action refuses a
+ * missing or malformed value. Direct callers of `replaceAllowlist` (tests,
+ * scripts) may still omit it.
+ */
+export function requirePreviewFingerprint(raw: string): string {
+  const value = raw.trim();
+  if (!/^[0-9a-f]{64}$/.test(value)) {
+    throw new AppError("conflict", "This preview is incomplete. Run Preview again before replacing the list.");
+  }
+  return value;
+}
+
 export async function allowlistFingerprint(db: Queryable): Promise<string> {
   const { rows } = await db.query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
   return computeAllowlistFingerprint(rows.map((r) => r.email_hash.toString("hex")));

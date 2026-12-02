@@ -172,7 +172,7 @@ export function AdminListingsBrowser({
               value={query}
               onChange={(e) => updateFilters(e.target.value, filter)}
               onBlur={flushPendingUrl}
-              placeholder="Search by listing name, owner email, or reference…"
+              placeholder="Name, owner email or ID…"
               autoComplete="off"
             />
           </div>
@@ -246,8 +246,8 @@ export function AdminListingsBrowser({
                   <span className="admin-meta-sep" aria-hidden="true">
                     ·
                   </span>
-                  <code title={l.id} className="admin-ref-chip">
-                    {l.id.slice(0, 8)}
+                  <code className="admin-ref-chip" title="Listing ID. Matches the Stripe client reference.">
+                    {l.id}
                   </code>
                 </p>
               </div>

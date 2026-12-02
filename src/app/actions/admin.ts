@@ -11,6 +11,7 @@ import {
   parseAllowlistCsv,
   removeAllowlistEmail,
   replaceAllowlist,
+  requirePreviewFingerprint,
 } from "@/lib/admin/allowlist";
 import { approveRevision, rejectRevision, setListingFeatured } from "@/lib/admin/approvals";
 import { createCategory, deleteCategory, renameCategory } from "@/lib/admin/categories";
@@ -351,7 +352,6 @@ export interface AllowlistPreview {
   previewId?: number;
   inputVersion?: number;
   preview?: {
-    fileName: string;
     column: string;
     rowsRead: number;
     uniqueEmails: number;
@@ -396,7 +396,6 @@ export async function previewAllowlistAction(prev: AllowlistPreview, form: FormD
       previewId,
       inputVersion,
       preview: {
-        fileName: file.name || "uploaded CSV",
         column: parsed.column,
         rowsRead: parsed.rowsRead,
         uniqueEmails: parsed.emails.length,
@@ -433,8 +432,8 @@ export async function importAllowlistAction(form: FormData) {
     emails = [];
   }
   const list = Array.isArray(emails) ? emails.filter((e): e is string => typeof e === "string") : [];
-  const baselineFingerprint = formString(form, "baselineFingerprint").trim() || undefined;
   await attempt("/admin/allowlist", "Replaced the parent list.", async () => {
+    const baselineFingerprint = requirePreviewFingerprint(formString(form, "baselineFingerprint"));
     const r = await replaceAllowlist(db, list, baselineFingerprint);
     return `Replaced the parent list: ${r.total} parents (${r.added} added, ${r.removed} removed).`;
   });

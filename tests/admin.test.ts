@@ -19,6 +19,7 @@ import {
   parseAllowlistCsv,
   removeAllowlistEmail,
   replaceAllowlist,
+  requirePreviewFingerprint,
 } from "@/lib/admin/allowlist";
 import { createCategory, deleteCategory, listCategories, renameCategory } from "@/lib/admin/categories";
 import { recordEntitlement } from "@/lib/admin/entitlements";
@@ -430,5 +431,16 @@ describe("allowlist CSV import", () => {
       removed: 1,
       total: 1,
     });
+  });
+
+  it("makes the confirm step carry its preview fingerprint", async () => {
+    await replaceAllowlist(db.pool, ["parent.one@example.test"]);
+    const fingerprint = await allowlistFingerprint(db.pool);
+    expect(requirePreviewFingerprint(`  ${fingerprint}\n`)).toBe(fingerprint);
+    for (const missing of ["", "   ", "not-a-fingerprint", fingerprint.toUpperCase(), fingerprint.slice(1)]) {
+      expect(() => requirePreviewFingerprint(missing)).toThrowError(
+        expect.objectContaining({ code: "conflict" }) as unknown as Error,
+      );
+    }
   });
 });

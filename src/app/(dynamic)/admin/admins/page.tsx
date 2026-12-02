@@ -51,7 +51,7 @@ export default async function AdminsPage({
           <form action={addAdminAction} className="admin-inline-add-form">
             <div className="field">
               <label htmlFor="new-admin">Email address</label>
-              <input id="new-admin" name="email" type="email" required placeholder="committee.member@example.org" />
+              <input id="new-admin" name="email" type="email" required placeholder="name@example.org" />
             </div>
             <button className="btn" type="submit">
               Add
