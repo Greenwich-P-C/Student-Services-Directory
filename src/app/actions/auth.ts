@@ -102,8 +102,8 @@ export async function finishWhatsAppAction(form: FormData): Promise<void> {
   const result = await collectWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now);
   if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
   if (result.status === "expired") {
-    jar.delete(WHATSAPP_PENDING_COOKIE);
-    // The waiting page's poll may have collected it first.
+    // The pending cookie stays: another tab may have just replaced it with
+    // a new code. The waiting page's poll may have collected this one first.
     if (await hasPhoneSession(db, jar.get(SESSION_COOKIE)?.value, now)) redirect(next);
     redirect(whatsAppPage(next, "expired"));
   }

@@ -273,8 +273,12 @@ matches the code to the waiting browser and signs that browser in. Codes last
 
 Messages people send to a business are free. The optional reply is a
 free-form service message sent inside the 24-hour window the parent's own
-message opens, which Meta doesn't charge for under its current pricing. Check
-Meta's WhatsApp pricing page before setting `WHATSAPP_ACCESS_TOKEN`.
+message opens. From 1 October 2026 Meta charges for service messages past the
+first 1,000 a month per business number, so the app stops replying for the
+rest of the UTC month after 900 (`WHATSAPP_REPLY_MONTHLY_CAP`). Sign-in works
+the same with or without the reply. Check Meta's WhatsApp pricing page before
+setting `WHATSAPP_ACCESS_TOKEN`, and don't send other service messages from
+the same number.
 
 Each IP address can have 30 codes waiting at once, so parents sharing school
 Wi-Fi can still sign in. New codes stop while 5,000 sign-ins started in the

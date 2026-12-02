@@ -512,6 +512,7 @@ export const SEED_TABLES = [
   "likes",
   "allowlist_phones",
   "whatsapp_sign_ins",
+  "whatsapp_reply_quota",
   "entitlements",
   "sessions",
   "listings",

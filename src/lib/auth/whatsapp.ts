@@ -312,19 +312,42 @@ export function confirmationText(orgName: string): string {
 }
 
 /**
+ * Replies per UTC month. Meta doesn't charge for the first 1,000 service
+ * messages a month per business number (pricing from 1 October 2026), so
+ * the cap stays well under that and the reply never costs anything.
+ */
+export const WHATSAPP_REPLY_MONTHLY_CAP = 900;
+
+/** Take one reply from this UTC month's allowance. False once it is used up. */
+export async function reserveReply(db: Queryable, now: Date = new Date()): Promise<boolean> {
+  const month = `${now.toISOString().slice(0, 7)}-01`;
+  const { rows } = await db.query(
+    `INSERT INTO whatsapp_reply_quota (utc_month, replies_sent) VALUES ($1, 1)
+     ON CONFLICT (utc_month) DO UPDATE SET replies_sent = whatsapp_reply_quota.replies_sent + 1
+       WHERE whatsapp_reply_quota.replies_sent < $2
+     RETURNING replies_sent`,
+    [month, WHATSAPP_REPLY_MONTHLY_CAP],
+  );
+  return rows.length > 0;
+}
+
+/**
  * Reply to a parent whose code matched. A reply inside the 24-hour window
  * the parent's own message opened is a free-form service message: no
- * template, and Meta doesn't charge for it under its current pricing.
- * Sent only when WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are set.
+ * template. Sent only when WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID
+ * are set, and only while this month's free allowance lasts (reserveReply).
  */
 export async function sendSignInConfirmation(
+  db: Queryable,
   to: string,
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,
+  now: Date = new Date(),
 ): Promise<boolean> {
   const token = env.WHATSAPP_ACCESS_TOKEN?.trim();
   const phoneNumberId = env.WHATSAPP_PHONE_NUMBER_ID?.trim();
   if (!token || !phoneNumberId || !/^\d+$/.test(phoneNumberId)) return false;
+  if (!(await reserveReply(db, now))) return false;
   const orgName = env.SITE_ORGANISATION?.trim() || "Greenwich Public School P&C";
   const response = await fetchFn(`https://graph.facebook.com/${WHATSAPP_GRAPH_VERSION}/${phoneNumberId}/messages`, {
     method: "POST",

@@ -246,7 +246,7 @@ test("an admin replaces the parent list from the family form CSV, then adds and 
   try {
     await admin.page.goto("/admin/allowlist");
     await admin.page.getByLabel("CSV file").setInputFiles(file);
-    await admin.page.getByRole("button", { name: "Preview" }).click();
+    await admin.page.getByRole("button", { name: "Preview CSV" }).click();
     const preview = admin.page.getByTestId("allowlist-preview");
     await expect(preview.getByTestId("preview-unique")).toHaveText("2");
     await expect(preview.getByTestId("preview-duplicates")).toHaveText("1");
@@ -313,7 +313,7 @@ test("without JavaScript, a pasted parent list previews and a changed input hide
     await page.goto("/admin/allowlist");
     // ACMA's fictional mobiles only. No file chosen: the pasted list is used.
     await page.locator("#pasted").fill("0491 570 158\n+61 491 570 159");
-    await page.getByRole("button", { name: "Preview" }).click();
+    await page.getByRole("button", { name: "Preview pasted numbers" }).click();
     const preview = page.getByTestId("allowlist-preview");
     await expect(preview).toBeVisible();
     await expect(preview.getByTestId("preview-unique")).toHaveText("2");

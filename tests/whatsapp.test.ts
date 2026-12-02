@@ -23,6 +23,8 @@ import {
   validWebhookSignature,
   WHATSAPP_CALLER_LIMIT,
   WHATSAPP_CLOCK_SKEW_S,
+  WHATSAPP_REPLY_MONTHLY_CAP,
+  reserveReply,
   WHATSAPP_CODE_TTL_MS,
   hashCaller,
   WHATSAPP_PENDING_COOKIE,
@@ -311,7 +313,8 @@ describe("collect route", () => {
     const session = cookies[0]!.split(";")[0]!;
     const raced = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: `${cookie}; ${session}` }));
     expect(await raced.json()).toEqual({ status: "signed-in" });
-    expect(raced.headers.getSetCookie()).toEqual([expect.stringMatching(/^ssd_wa_pending=; /)]);
+    // An expired answer never clears the pending cookie: another tab may own it now.
+    expect(raced.headers.getSetCookie()).toEqual([]);
     // An email session doesn't count.
     const business = await cookieFor(db.pool, "o@example.test");
     expect(
@@ -394,6 +397,31 @@ describe("Meta webhook", () => {
     expect(await recordWhatsAppMessage(db.pool, { ...late, sentAt: skewed }, NOW)).toBe("matched");
     const other = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: other.code }, NOW)).toBe("matched");
+  });
+
+  it("ignores a webhook message without Meta's send time", async () => {
+    const started = await startWhatsAppSignIn(db.pool, CALLER, new Date());
+    const payload = webhookPayload("61491570006", started.code);
+    delete (payload.entry[0]!.changes[0]!.value.messages[0] as { timestamp?: string }).timestamp;
+    expect((await webhook(signed(payload))).status).toBe(200);
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie)).toEqual({ status: "pending" });
+  });
+
+  it("stops replying for the month at the free allowance cap, and signs in anyway", async () => {
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const month = `${new Date().toISOString().slice(0, 7)}-01`;
+    await db.pool.query("INSERT INTO whatsapp_reply_quota (utc_month, replies_sent) VALUES ($1, $2)", [
+      month,
+      WHATSAPP_REPLY_MONTHLY_CAP,
+    ]);
+    const started = await startWhatsAppSignIn(db.pool, CALLER, new Date());
+    expect((await webhook(signed(webhookPayload("61491570006", started.code)))).status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await collectWhatsAppSignIn(db.pool, started.cookie)).status).toBe("signed-in");
+    // A new UTC month starts a new allowance.
+    expect(await reserveReply(db.pool, new Date("2099-01-01T00:00:00Z"))).toBe(true);
   });
 
   it("still signs in when the courtesy reply fails", async () => {

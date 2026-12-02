@@ -12,12 +12,16 @@ export const POST = route(async (request: Request) => {
   const db = getDb();
   const now = requestNow(request.headers);
   const result = await collectWhatsAppSignIn(db, readCookie(request.headers, WHATSAPP_PENDING_COOKIE), now);
+  if (result.status === "signed-in") {
+    const headers = new Headers();
+    headers.append("set-cookie", sessionCookieHeader(result.sessionSecret));
+    headers.append("set-cookie", clearPendingWhatsAppCookieHeader());
+    return json({ status: "signed-in" }, { headers });
+  }
   if (result.status === "pending") return json({ status: "pending" });
-  const headers = new Headers();
-  if (result.status === "signed-in") headers.append("set-cookie", sessionCookieHeader(result.sessionSecret));
-  headers.append("set-cookie", clearPendingWhatsAppCookieHeader());
-  if (result.status === "signed-in") return json({ status: "signed-in" }, { headers });
-  // The "I've sent it" button may have collected it first.
+  // Expired. Leave the pending cookie alone: another tab may have just
+  // replaced it with a new code, and it expires by itself. If this browser
+  // already holds a parent session, the sign-in worked elsewhere.
   const signedIn = await hasPhoneSession(db, readCookie(request.headers, SESSION_COOKIE), now);
-  return json({ status: signedIn ? "signed-in" : "expired" }, { headers });
+  return json({ status: signedIn ? "signed-in" : "expired" });
 });

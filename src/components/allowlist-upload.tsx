@@ -51,10 +51,9 @@ export function AllowlistUpload() {
       data-hydrated={hydrated ? "true" : undefined}
       data-has-preview={p ? "true" : undefined}
     >
-      <form action={action} onSubmit={handlePreviewSubmit} className="form box" encType="multipart/form-data">
-        <input type="hidden" name="inputVersion" value={inputVersion} />
+      <section className="form box" aria-labelledby="replace-h">
         <div>
-          <h2>Replace the parent list</h2>
+          <h2 id="replace-h">Replace the parent list</h2>
           <p className="hint">
             Upload the family form&rsquo;s CSV export, or paste the members of the P&amp;C&rsquo;s WhatsApp group. Only
             phone numbers are read. Names, children, classes and every other detail are ignored and never stored.
@@ -68,79 +67,82 @@ export function AllowlistUpload() {
             </p>
             <p className="small" style={{ margin: "4px 0 0" }}>
               If your file uses a custom column header, enter the exact header from row 1 in the Phone column field
-              below, re-select your CSV file, and click Preview again.
+              below, re-select your CSV file, and preview again.
             </p>
           </div>
         )}
-        <div className="row-2">
+        {/*
+          Two forms, so each has a truly required input. The no-JavaScript
+          stale-preview rule in admin.css reads #csv:valid as "a file is chosen".
+        */}
+        <form
+          action={action}
+          onSubmit={handlePreviewSubmit}
+          className="form"
+          encType="multipart/form-data"
+        >
+          <input type="hidden" name="inputVersion" value={inputVersion} />
+          <div className="row-2">
+            <div className="field">
+              <label htmlFor="csv">CSV file</label>
+              <input id="csv" name="csv" type="file" accept=".csv,text/csv" required onChange={markInputsChanged} />
+            </div>
+            <div className="field">
+              <label htmlFor="phoneColumn">Phone column header (optional)</label>
+              <input
+                id="phoneColumn"
+                name="phoneColumn"
+                type="text"
+                value={phoneColumn}
+                placeholder="e.g. Mobile number"
+                aria-describedby="phone-col-hint"
+                onChange={(e) => {
+                  setPhoneColumn(e.target.value);
+                  markInputsChanged();
+                }}
+              />
+              <p className="hint" id="phone-col-hint">
+                Leave blank to auto-detect, or enter the exact header name if your CSV has more than one phone column.
+              </p>
+            </div>
+          </div>
+          <div>
+            <button className="btn" type="submit" disabled={pending}>
+              {pending ? "Reading…" : "Preview CSV"}
+            </button>
+          </div>
+        </form>
+        <form action={action} onSubmit={handlePreviewSubmit} className="form">
+          <input type="hidden" name="inputVersion" value={inputVersion} />
           <div className="field">
-            <label htmlFor="csv">CSV file</label>
-            {/*
-              `required` only drives :valid, which the no-JavaScript stale-preview
-              rule in admin.css reads as "a file is chosen". Preview submits with
-              formNoValidate, so a pasted list works without a file.
-            */}
-            <input
-              id="csv"
-              name="csv"
-              type="file"
-              accept=".csv,text/csv"
+            <label htmlFor="pasted">Or paste phone numbers instead, one per line</label>
+            <textarea
+              id="pasted"
+              name="pasted"
+              rows={6}
               required
-              aria-required="false"
+              placeholder={"+61 491 570 156\n0491 570 157"}
               onChange={markInputsChanged}
             />
           </div>
-          <div className="field">
-            <label htmlFor="phoneColumn">Phone column header (optional)</label>
-            <input
-              id="phoneColumn"
-              name="phoneColumn"
-              type="text"
-              value={phoneColumn}
-              placeholder="e.g. Mobile number"
-              aria-describedby="phone-col-hint"
-              onChange={(e) => {
-                setPhoneColumn(e.target.value);
-                markInputsChanged();
-              }}
-            />
-            <p className="hint" id="phone-col-hint">
-              Leave blank to auto-detect, or enter the exact header name if your CSV has more than one phone column.
-            </p>
+          <div>
+            <button className="btn" type="submit" disabled={pending}>
+              {pending ? "Reading…" : "Preview pasted numbers"}
+            </button>
           </div>
-        </div>
-        <div className="field">
-          <label htmlFor="pasted">Or paste phone numbers, one per line</label>
-          <textarea
-            id="pasted"
-            name="pasted"
-            rows={6}
-            placeholder={"+61 491 570 156\n0491 570 157"}
-            aria-describedby="pasted-hint"
-            onChange={markInputsChanged}
-          />
-          <p className="hint" id="pasted-hint">
-            Used only when no CSV file is chosen.
-          </p>
-        </div>
+        </form>
         {isStale && (
           <p className="flash flash-info" role="status" style={{ margin: 0 }}>
-            File, column or pasted numbers changed — click <strong>Preview</strong> to inspect the new selection before
-            replacing the list.
+            File, column or pasted numbers changed — preview again to inspect the new selection before replacing the
+            list.
           </p>
         )}
         {p && (
           <p className="flash flash-info allowlist-nojs-stale" role="status" style={{ margin: 0 }}>
-            File, column or pasted numbers changed — click <strong>Preview</strong> to inspect them before replacing the
-            list.
+            File, column or pasted numbers changed — preview again to inspect them before replacing the list.
           </p>
         )}
-        <div>
-          <button className="btn" type="submit" formNoValidate disabled={pending}>
-            {pending ? "Reading…" : "Preview"}
-          </button>
-        </div>
-      </form>
+      </section>
 
       {p && (
         <section

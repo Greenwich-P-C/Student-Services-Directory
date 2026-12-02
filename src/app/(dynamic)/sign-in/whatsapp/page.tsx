@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
-import { finishWhatsAppAction, simulateWhatsAppAction, startWhatsAppAction } from "@/app/actions/auth";
+import { simulateWhatsAppAction, startWhatsAppAction } from "@/app/actions/auth";
 import { WhatsAppQr } from "@/components/whatsapp-qr";
 import { WhatsAppWaiter } from "@/components/whatsapp-waiter";
 import { redirect } from "next/navigation";
@@ -130,12 +130,6 @@ export default async function WhatsAppSignInPage({
           Send it from the phone number the P&amp;C has for you. The code works once and expires in 10 minutes.
         </p>
         <WhatsAppWaiter next={next} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
-        <form action={finishWhatsAppAction}>
-          <input type="hidden" name="next" value={next} />
-          <button className="btn btn-secondary" type="submit">
-            I&rsquo;ve sent it
-          </button>
-        </form>
       </section>
 
       {simulate && (

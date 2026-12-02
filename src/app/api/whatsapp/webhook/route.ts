@@ -55,10 +55,13 @@ export async function POST(request: Request): Promise<Response> {
   for (const message of inboundTextMessages(payload)) {
     // Ignore messages to any other number on the same Meta app.
     if (ownNumberId && message.phoneNumberId !== ownNumberId) continue;
+    // Meta stamps every message with its send time; without one, the
+    // freshness check in recordWhatsAppMessage can't run, so ignore it.
+    if (!message.sentAt) continue;
     const outcome = await recordWhatsAppMessage(db, message);
     if (outcome !== "matched") continue;
     try {
-      await sendSignInConfirmation(message.from);
+      await sendSignInConfirmation(db, message.from);
     } catch (error) {
       // The sign-in already worked; a failed courtesy reply mustn't make Meta retry it.
       console.error(error);
