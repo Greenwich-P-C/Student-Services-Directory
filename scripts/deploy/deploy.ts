@@ -13,7 +13,7 @@
  * the job summary. Secrets are never written to the state file or the summary.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -115,7 +115,13 @@ export function evaluateRebuild(packageJson: string | null): Verdict {
     const body = scripts[name];
     return typeof body !== "string" || body.trim() === "";
   });
-  return missing.length ? refusal : { ok: true, message: "package.json defines db:apply-artwork and db:migrate" };
+  if (missing.length) return refusal;
+  // npm runs a pre-hook just before the migration runner reads its files, after
+  // the workflow has compared them with what guard 4 approved.
+  if (typeof scripts["predb:migrate"] === "string") {
+    return { ok: false, message: 'package.json defines "predb:migrate", which runs after the migration files are checked. Remove it.' };
+  }
+  return { ok: true, message: "package.json defines db:apply-artwork and db:migrate" };
 }
 
 export function migrationFiles(names: string[]): string[] {
@@ -257,6 +263,7 @@ export function evaluateProjectDomain(record: unknown, domain: string, projectId
   if (r.verified !== true) problems.push("it is not verified");
   if (typeof r.redirect === "string" && r.redirect !== "") problems.push(`it redirects to ${r.redirect}`);
   if (typeof r.gitBranch === "string" && r.gitBranch !== "") problems.push(`it is assigned to branch ${r.gitBranch}`);
+  if (r.customEnvironmentId != null) problems.push(`it is assigned to custom environment ${String(r.customEnvironmentId)}`);
   return problems.length
     ? { ok: false, message: `${domain} is not a verified production domain of the configured project: ${problems.join("; ")}.` }
     : { ok: true, message: `${domain} is a verified production domain of the configured project` };
@@ -423,6 +430,35 @@ export function migrationNamesAt(sha: string, cwd: string): string[] {
   return migrationFiles(names);
 }
 
+/**
+ * What the migration runner will read from a checked-out ref, by the runner's
+ * own discovery rule (readdir, the same name pattern), compared with the names
+ * and bytes guard 4 approved from the Git tree. Catches a checkout or an
+ * install step that adds, drops or rewrites a migration file.
+ */
+export function diskMigrationMismatch(appDir: string, approved: Record<string, string>): string[] {
+  const dir = path.join(appDir, MIGRATIONS_PATH);
+  const problems: string[] = [];
+  let real: string;
+  try {
+    real = realpathSync(dir);
+  } catch {
+    return [`${MIGRATIONS_PATH} is missing from the checkout`];
+  }
+  if (real !== path.join(realpathSync(appDir), MIGRATIONS_PATH)) problems.push(`${MIGRATIONS_PATH} resolves outside the checkout's own path`);
+  const onDisk = readdirSync(dir).filter((n) => MIGRATION_FILE_RE.test(n)).sort();
+  const approvedNames = Object.keys(approved).sort();
+  for (const n of onDisk) if (!(n in approved)) problems.push(`${n} is on disk but was never approved`);
+  for (const n of approvedNames) if (!onDisk.includes(n)) problems.push(`${n} was approved but is not on disk`);
+  for (const n of onDisk) {
+    if (!(n in approved)) continue;
+    const file = path.join(dir, n);
+    if (!lstatSync(file).isFile()) problems.push(`${n} is not a regular file on disk`);
+    else if (readFileSync(file, "utf8") !== approved[n]) problems.push(`${n} on disk differs from the approved content`);
+  }
+  return problems;
+}
+
 export function readMigrationsAt(sha: string, cwd: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const name of migrationNamesAt(sha, cwd)) {
@@ -494,14 +530,53 @@ async function vercelGet(pathname: string, cfg: VercelConfig): Promise<unknown> 
 }
 
 /**
- * Every migration the ref carries (applied before or pending) must be in the
- * post-run readback. Comparing the whole set also catches a migration that
- * deletes an earlier ledger row.
+ * The post-run ledger must equal exactly the migrations guard 4 approved: every
+ * file the ref carries, and nothing else. A missing name means a migration did
+ * not apply or deleted a ledger row. An extra name means the runner applied a
+ * file guard 4 never inspected (generated after the guard read the tree).
  */
-export function unappliedMigrations(expected: string[] | undefined, after: string[] | undefined): string[] {
-  if (expected === undefined || after === undefined) return ["(the applied set was not read)"];
+export function ledgerMismatch(expected: string[] | undefined, after: string[] | undefined): string[] {
+  if (expected === undefined || after === undefined) return ["the applied set was not read"];
   const applied = new Set(after);
-  return expected.filter((n) => !applied.has(n));
+  const approved = new Set(expected);
+  return [
+    ...expected.filter((n) => !applied.has(n)).map((n) => `${n} not applied`),
+    ...after.filter((n) => !approved.has(n)).map((n) => `${n} applied but never approved by guard 4`),
+  ];
+}
+
+/**
+ * The build that Vercel will run must not migrate: the workflow migrates only
+ * after the build succeeds. Checks the project's build command, a
+ * `buildCommand` override in the ref's vercel.json, and the ref's npm build
+ * scripts. A heuristic on the command text, so it looks for the migration
+ * entry points this repository has.
+ */
+export function evaluateBuildCommand(projectBuildCommand: unknown, vercelJson: string | null, packageJson: string | null): Verdict {
+  const migrates = (s: unknown) => typeof s === "string" && /db:migrate|scripts\/migrate|migrate\.ts/.test(s);
+  const sources: string[] = [];
+  let override: unknown = undefined;
+  try {
+    override = vercelJson ? (JSON.parse(vercelJson) as { buildCommand?: unknown }).buildCommand : undefined;
+  } catch {
+    return { ok: false, message: "the ref's vercel.json is not valid JSON" };
+  }
+  const effective = override ?? projectBuildCommand;
+  if (migrates(effective)) sources.push(`${override !== undefined ? "vercel.json buildCommand" : "Vercel project build command"} "${String(effective)}"`);
+  try {
+    const scripts = (packageJson ? (JSON.parse(packageJson) as { scripts?: Record<string, unknown> }).scripts : undefined) ?? {};
+    for (const name of ["prebuild", "build", "postbuild", "db:apply-artwork"]) {
+      if (migrates(scripts[name])) sources.push(`package.json script "${name}"`);
+    }
+  } catch {
+    return { ok: false, message: "the ref's package.json is not valid JSON" };
+  }
+  return sources.length
+    ? {
+        ok: false,
+        message: `the Vercel build would run migrations before the workflow can (${sources.join("; ")}). Set the build command to "npm run db:apply-artwork && npm run build" first (cutover step 6).`,
+      }
+    : { ok: true, message: "the build does not migrate" };
 }
 
 /** A Vercel API GET that answers null for 404. */
@@ -752,11 +827,21 @@ const commands: Record<string, Command> = {
     if (!binding.ok) throw new Error(binding.message);
     // Protection must suit the workflow before anything is staged, so a
     // staged build never sits public while a later check fails.
-    if (!parseProtection(await vercelGet(`/v9/projects/${encodeURIComponent(projectId)}`, cfg))) {
+    const project = await vercelGet(`/v9/projects/${encodeURIComponent(projectId)}`, cfg);
+    if (!parseProtection(project)) {
       throw new Error(
         "Deployment Protection must be Standard Protection: on for generated deployment URLs, off for the production domain. Change it on the Vercel project before deploying.",
       );
     }
+    // Build before migrate holds only if the build itself does not migrate.
+    // Until cutover the project's build command still runs db:migrate, so this
+    // also keeps production dispatch closed until the cutover changes it.
+    const build = evaluateBuildCommand(
+      (project as Record<string, unknown> | null)?.buildCommand,
+      readFileAt(sha, "vercel.json", dir),
+      readFileAt(sha, "package.json", dir),
+    );
+    if (!build.ok) throw new Error(build.message);
 
     let servingMigrations: string[] | null = null;
     if (serving?.gitSha && SHA_RE.test(serving.gitSha)) {
@@ -825,6 +910,18 @@ const commands: Record<string, Command> = {
     if (!allRefused) throw new Error(`The staged URL answered an anonymous request: ${outcomes.join("; ")}.`);
   },
 
+  /**
+   * Just before migrating: the files the runner will read from the checked-out
+   * ref, after npm ci, must be exactly the names and bytes guard 4 approved.
+   */
+  async "check-migration-files"() {
+    const state = loadState();
+    const approved = readMigrationsAt(state.sha ?? "", cwd());
+    const problems = diskMigrationMismatch(requireEnv("APP_DIR"), approved);
+    if (problems.length) throw new Error(`Not migrating: the checked-out migrations differ from what guard 4 approved: ${list(problems)}.`);
+    console.log(`Checked ${Object.keys(approved).length} migration files against the approved set.`);
+  },
+
   /** Records the applied migrations after the run, whether it succeeded or not. */
   async "migrations-after"() {
     saveState({ migrationsAfter: readAppliedMigrations(psqlRunner(requireEnv("DATABASE_URL_UNPOOLED"))) });
@@ -835,9 +932,9 @@ const commands: Record<string, Command> = {
     const id = state.stagedId;
     if (!id) throw new Error("No staged deployment to promote.");
     // A migrate script that exits 0 without applying everything must not be promoted.
-    const missing = unappliedMigrations(state.refMigrationNames, state.migrationsAfter);
-    if (missing.length) {
-      throw new Error(`Not promoting: migrations the ref carries are not all recorded as applied: ${list(missing)}.`);
+    const mismatch = ledgerMismatch(state.refMigrationNames, state.migrationsAfter);
+    if (mismatch.length) {
+      throw new Error(`Not promoting: the migration ledger does not match what guard 4 approved: ${list(mismatch)}.`);
     }
     vercelConfig(true);
     vercelCli(["promote", id, "--yes"], cwd());

@@ -41,7 +41,7 @@ jobs:
   deploy:
     name: Build, migrate, promote
     runs-on: ubuntu-latest
-    # Every step has its own limit, and their worst-case total (about 120
+    # Every step has its own limit, and their worst-case total (about 125
     # minutes) is under this one, so a hung step times out on its own and the
     # always() readbacks after it still run.
     timeout-minutes: 150
@@ -144,6 +144,13 @@ jobs:
         timeout-minutes: 10
         working-directory: app
         run: npm ci --no-audit --no-fund
+
+      - name: Check the migration files the runner will read
+        timeout-minutes: 3
+        working-directory: trusted
+        env:
+          APP_DIR: ${{ github.workspace }}/app
+        run: node "$DEPLOY_CLI" check-migration-files
 
       - name: Migrate the database
         timeout-minutes: 10

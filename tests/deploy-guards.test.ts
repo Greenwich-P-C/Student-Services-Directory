@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   checkCi,
   domainFor,
+  diskMigrationMismatch,
+  evaluateBuildCommand,
   evaluateCiRun,
   evaluateProduction,
   evaluateProjectDomain,
@@ -27,7 +29,7 @@ import {
   selectCiRun,
   shouldReadAlias,
   teamQuery,
-  unappliedMigrations,
+  ledgerMismatch,
   validateRefInput,
   type RunsApi,
   type WorkflowRun,
@@ -172,6 +174,12 @@ describe("guard 3: the ref can be rebuilt", () => {
     }
   });
 
+  it("refuses a predb:migrate hook, which runs after the migration files are checked", () => {
+    const verdict = evaluateRebuild(pkg({ "db:apply-artwork": "x", "db:migrate": "y", "predb:migrate": "node gen.js" }));
+    expect(verdict.ok).toBe(false);
+    expect(verdict.message).toContain("predb:migrate");
+  });
+
   it("refuses blank or whitespace-only scripts", () => {
     expect(evaluateRebuild(pkg({ "db:apply-artwork": "x", "db:migrate": "" })).ok).toBe(false);
     expect(evaluateRebuild(pkg({ "db:apply-artwork": "  ", "db:migrate": "y" })).ok).toBe(false);
@@ -299,15 +307,37 @@ describe("staged URL and smoke checks", () => {
 });
 
 describe("promotion gates", () => {
-  it("lists expected migrations the readback does not show as applied", () => {
-    expect(unappliedMigrations(["0013_a.sql", "0014_b.sql"], ["0013_a.sql"])).toEqual(["0014_b.sql"]);
-    expect(unappliedMigrations([], ["0001_a.sql"])).toEqual([]);
-    expect(unappliedMigrations(["0013_a.sql"], ["0001_a.sql", "0013_a.sql"])).toEqual([]);
+  it("requires the ledger to equal the approved set exactly", () => {
+    expect(ledgerMismatch(["0013_a.sql", "0014_b.sql"], ["0013_a.sql"])).toEqual(["0014_b.sql not applied"]);
+    expect(ledgerMismatch(["0013_a.sql"], ["0013_a.sql"])).toEqual([]);
+    expect(ledgerMismatch([], [])).toEqual([]);
+  });
+
+  it("refuses a ledger row guard 4 never approved (a file generated after the guard read the tree)", () => {
+    expect(ledgerMismatch(["0013_add.sql"], ["0013_add.sql", "0014_drop.sql"])).toEqual(["0014_drop.sql applied but never approved by guard 4"]);
+    expect(ledgerMismatch([], ["0001_a.sql"])).toEqual(["0001_a.sql applied but never approved by guard 4"]);
+  });
+
+  it("refuses a build that would migrate before the workflow does", () => {
+    const pkg = (scripts: Record<string, string>) => JSON.stringify({ scripts });
+    const good = pkg({ build: "next build", "db:apply-artwork": "node --import tsx scripts/apply-site-artwork.ts" });
+    expect(evaluateBuildCommand("npm run db:apply-artwork && npm run build", null, good).ok).toBe(true);
+    expect(evaluateBuildCommand(null, null, good).ok).toBe(true);
+    // Today's pre-cutover build command: production dispatch stays closed until cutover changes it.
+    const today = evaluateBuildCommand("npm run db:migrate && npm run db:apply-artwork && npm run build", null, good);
+    expect(today.ok).toBe(false);
+    expect(today.message).toContain("Vercel project build command");
+    // A vercel.json override replaces the project setting, in either direction.
+    expect(evaluateBuildCommand("npm run build", JSON.stringify({ buildCommand: "npm run db:migrate && next build" }), good).message).toContain("vercel.json buildCommand");
+    expect(evaluateBuildCommand("npm run db:migrate", JSON.stringify({ buildCommand: "npm run build" }), good).ok).toBe(true);
+    expect(evaluateBuildCommand(null, null, pkg({ build: "node scripts/migrate.ts && next build" })).message).toContain('script "build"');
+    expect(evaluateBuildCommand(null, null, pkg({ prebuild: "npm run db:migrate", build: "next build" })).message).toContain('script "prebuild"');
+    expect(evaluateBuildCommand(null, "{", good).ok).toBe(false);
   });
 
   it("treats an unread applied set or pending set as not applied", () => {
-    expect(unappliedMigrations(["0013_a.sql"], undefined)).toHaveLength(1);
-    expect(unappliedMigrations(undefined, [])).toHaveLength(1);
+    expect(ledgerMismatch(["0013_a.sql"], undefined)).toHaveLength(1);
+    expect(ledgerMismatch(undefined, [])).toHaveLength(1);
   });
 
   it("reads Deployment Protection from the project, not from a 401 or 403", () => {
@@ -333,6 +363,8 @@ describe("promotion gates", () => {
     expect(evaluateProjectDomain({ ...good, verified: undefined }, "example.org", "prj_1").ok).toBe(false);
     expect(evaluateProjectDomain({ ...good, redirect: "www.example.org" }, "example.org", "prj_1").message).toContain("redirects");
     expect(evaluateProjectDomain({ ...good, gitBranch: "staging" }, "example.org", "prj_1").message).toContain("branch staging");
+    expect(evaluateProjectDomain({ ...good, customEnvironmentId: "env_staging" }, "example.org", "prj_1").message).toContain("custom environment env_staging");
+    expect(evaluateProjectDomain({ ...good, customEnvironmentId: null }, "example.org", "prj_1").ok).toBe(true);
     expect(evaluateProjectDomain({ ...good, projectId: "prj_2" }, "example.org", "prj_1").ok).toBe(false);
     expect(evaluateProjectDomain({ ...good, name: "other.org" }, "example.org", "prj_1").ok).toBe(false);
     expect(evaluateProjectDomain("x", "example.org", "prj_1").ok).toBe(false);
@@ -340,9 +372,8 @@ describe("promotion gates", () => {
 
   it("compares the whole ledger, so a migration that deletes an earlier row is caught", () => {
     const expected = ["0001_a.sql", "0002_b.sql", "0003_c.sql"];
-    expect(unappliedMigrations(expected, ["0002_b.sql", "0003_c.sql"])).toEqual(["0001_a.sql"]);
-    expect(unappliedMigrations(expected, [])).toEqual(expected);
-    expect(unappliedMigrations([], [])).toEqual([]);
+    expect(ledgerMismatch(expected, ["0002_b.sql", "0003_c.sql"])).toEqual(["0001_a.sql not applied"]);
+    expect(ledgerMismatch(expected, [])).toHaveLength(3);
   });
 
   it("requires the staged deployment to be a production build of the configured project", () => {
@@ -400,14 +431,56 @@ describe("Vercel responses and production checks", () => {
   });
 });
 
+describe("checked-out migration files", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "deploy-disk-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const approved = { "0001_a.sql": "SELECT 1;\n", "0002_b.sql": "SELECT 2;\n" };
+  let n = 0;
+  function checkout(files: Record<string, string>, link?: string): string {
+    const app = path.join(root, `app${n++}`);
+    mkdirSync(path.join(app, "db"), { recursive: true });
+    if (link) {
+      mkdirSync(path.join(app, link), { recursive: true });
+      symlinkSync(`../${link}`, path.join(app, "db/migrations"));
+    } else {
+      mkdirSync(path.join(app, "db/migrations"));
+    }
+    for (const [name, sql] of Object.entries(files)) writeFileSync(path.join(app, "db/migrations", name), sql);
+    return app;
+  }
+
+  it("passes when disk matches the approved names and bytes", () => {
+    expect(diskMigrationMismatch(checkout({ ...approved, "README.md": "x" }), approved)).toEqual([]);
+  });
+
+  it("refuses a migration generated after guard 4 read the tree", () => {
+    const app = checkout({ ...approved, "0003_drop.sql": "-- contract\nDROP TABLE t;\n" });
+    expect(diskMigrationMismatch(app, approved)).toEqual(["0003_drop.sql is on disk but was never approved"]);
+  });
+
+  it("refuses a missing or rewritten migration", () => {
+    expect(diskMigrationMismatch(checkout({ "0001_a.sql": "SELECT 1;\n" }), approved)).toEqual(["0002_b.sql was approved but is not on disk"]);
+    expect(diskMigrationMismatch(checkout({ ...approved, "0002_b.sql": "SELECT 2;\r\n" }), approved)).toEqual(["0002_b.sql on disk differs from the approved content"]);
+  });
+
+  it("refuses a migrations directory that resolves elsewhere, or is missing", () => {
+    expect(diskMigrationMismatch(checkout(approved, "elsewhere"), approved)).toContain("db/migrations resolves outside the checkout's own path");
+    const empty = path.join(root, "empty");
+    mkdirSync(empty);
+    expect(diskMigrationMismatch(empty, approved)).toEqual(["db/migrations is missing from the checkout"]);
+  });
+});
+
 describe("commands, run as the workflow runs them", () => {
   // Each command runs in a child node process with fetch replaced by a stub that
-  // logs every request and answers only from the given routes. psql is a script.
+  // logs every request and answers only from the given routes. psql and the
+  // Vercel CLI are scripts; the Vercel stub logs its arguments.
   const cli = path.resolve("scripts/deploy/deploy.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "deploy-cmd-"));
   const repo = path.join(dir, "repo");
   const stub = path.join(dir, "fetch-stub.mjs");
   const psql = path.join(dir, "psql");
+  const vercel = path.join(dir, "vercel");
   let repoSha = "";
 
   type Route = { match: string; status?: number; body?: unknown };
@@ -429,6 +502,7 @@ describe("commands, run as the workflow runs them", () => {
     );
     // An empty database: schema_migrations does not exist yet.
     writeFileSync(psql, "#!/bin/sh\necho f\n", { mode: 0o755 });
+    writeFileSync(vercel, '#!/bin/sh\necho "$*" >> "$VERCEL_LOG"\n', { mode: 0o755 });
     mkdirSync(path.join(repo, "db/migrations"), { recursive: true });
     writeFileSync(path.join(repo, "db/migrations/0001_a.sql"), "SELECT 1;\n");
     const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
@@ -446,8 +520,10 @@ describe("commands, run as the workflow runs them", () => {
     const id = `${command}-${Math.random().toString(36).slice(2)}`;
     const stateFile = path.join(dir, `${id}.json`);
     const log = path.join(dir, `${id}.log`);
+    const vercelLog = path.join(dir, `${id}.vercel.log`);
     writeFileSync(stateFile, JSON.stringify(state));
     writeFileSync(log, "");
+    writeFileSync(vercelLog, "");
     const result = spawnSync("node", ["--import", pathToFileURL(stub).href, cli, command], {
       cwd: repo,
       encoding: "utf8",
@@ -457,6 +533,8 @@ describe("commands, run as the workflow runs them", () => {
         FETCH_LOG: log,
         FETCH_ROUTES: JSON.stringify(routes),
         PSQL_BIN: psql,
+        VERCEL_BIN: vercel,
+        VERCEL_LOG: vercelLog,
         ...env,
       } as unknown as NodeJS.ProcessEnv,
     });
@@ -465,6 +543,7 @@ describe("commands, run as the workflow runs them", () => {
       out: `${result.stdout}${result.stderr}`,
       state: JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown>,
       calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
+      vercelCalls: readFileSync(vercelLog, "utf8").split("\n").filter(Boolean),
     };
   }
 
@@ -478,6 +557,15 @@ describe("commands, run as the workflow runs them", () => {
     expect(r.out).toContain("Not promoting");
     expect(r.out).toContain("0001_a.sql");
     expect(r.calls).toEqual([]);
+    expect(r.vercelCalls).toEqual([]);
+  });
+
+  it("promote refuses a ledger row guard 4 never approved, without running the CLI", () => {
+    const state = { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql"], migrationsAfter: ["0001_a.sql", "0002_gen.sql"] };
+    const r = runCommand("promote", state, vercelEnv);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("0002_gen.sql applied but never approved");
+    expect(r.vercelCalls).toEqual([]);
   });
 
   it("promote refuses when the applied set was never read", () => {
@@ -485,6 +573,25 @@ describe("commands, run as the workflow runs them", () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain("Not promoting");
     expect(r.calls).toEqual([]);
+    expect(r.vercelCalls).toEqual([]);
+  });
+
+  it("promote runs the CLI once the ledger matches", () => {
+    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql"], migrationsAfter: ["0001_a.sql"] }, vercelEnv);
+    expect(r.status).toBe(0);
+    expect(r.vercelCalls).toEqual(["promote dpl_2 --yes"]);
+    expect(r.state.promoted).toBe(true);
+  });
+
+  it("check-migration-files compares the checkout with the approved tree", () => {
+    const app = path.join(dir, "app");
+    mkdirSync(path.join(app, "db/migrations"), { recursive: true });
+    writeFileSync(path.join(app, "db/migrations/0001_a.sql"), "SELECT 1;\n");
+    expect(runCommand("check-migration-files", { sha: repoSha }, { APP_DIR: app }).status).toBe(0);
+    writeFileSync(path.join(app, "db/migrations/0002_gen.sql"), "-- contract\nDROP TABLE t;\n");
+    const r = runCommand("check-migration-files", { sha: repoSha }, { APP_DIR: app });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("0002_gen.sql is on disk but was never approved");
   });
 
   it("alias-now makes no call when guard 4 recorded no baseline", () => {
@@ -552,6 +659,20 @@ describe("commands, run as the workflow runs them", () => {
       const r = run(routes({ project: { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all" } } } }));
       expect(r.status).toBe(1);
       expect(r.out).toContain("Standard Protection");
+    });
+
+    it("refuses while the project's build command still migrates (production stays closed until cutover)", () => {
+      const project = { ssoProtection: { deploymentType: "all_except_custom_domains" }, buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" };
+      const r = run(routes({ project: { match: "/v9/projects/prj_1", body: project } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("would run migrations before the workflow can");
+      expect(r.state.guards ?? {}).not.toHaveProperty("4 schema");
+    });
+
+    it("refuses a domain assigned to a custom environment", () => {
+      const r = run(routes({ domain: { match: "/domains/", body: { ...domainRecord, customEnvironmentId: "env_staging" } } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("custom environment env_staging");
     });
 
     it("refuses a domain served by another project", () => {

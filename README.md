@@ -123,7 +123,14 @@ database, then promotes the build.
 ### One-time setup
 
 Use an isolated Vercel project and a synthetic database for the `rehearsal`
-environment. Never point it at production data.
+environment. Never point it at production data. Set that project's build
+command (below) before the first rehearsal dispatch.
+
+Guard 4 refuses to build while the Vercel project's build command, a
+`buildCommand` in the ref's `vercel.json`, or the ref's npm build scripts run
+`db:migrate`. A build that migrates would change the database before the
+workflow knows the build succeeded. Until cutover step 6 changes the live build
+command, this keeps production dispatch closed.
 
 | Where | Setting |
 | --- | --- |
@@ -165,8 +172,8 @@ Set these in the Vercel project's environment settings.
    | --- | --- |
    | 1. On `main` | The SHA is not reachable from `origin/main`. |
    | 2. CI green | The newest `ci.yml` push run on `main` for that exact SHA, at its latest attempt, is not completed and successful. A pending run fails with "CI still running", and no run fails with "no CI result". A green PR run never counts. |
-   | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`. Use Instant Rollback for that revision. |
-   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or `db` or `db/migrations` is not a real directory, or a migration-named entry is not a regular file (a symlink, say). Or the domain is not a verified production domain of the configured Vercel project, or Deployment Protection is not Standard Protection. |
+   | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`, or defines a `predb:migrate` hook. Use Instant Rollback for that revision. |
+   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or `db` or `db/migrations` is not a real directory, or a migration-named entry is not a regular file (a symlink, say). Or the domain is not a verified production domain of the configured Vercel project (including one assigned to a branch or custom environment), Deployment Protection is not Standard Protection, or the build would run `db:migrate`. |
 
    `allow_unmerged` skips guards 1 and 2, and the summary opens with a warning.
    Guards 3 and 4 always apply, and the override still runs the ref's
@@ -184,11 +191,14 @@ Set these in the Vercel project's environment settings.
    project and that the project's Deployment Protection mode covers generated
    URLs. The probe confirms the effect, but an app that answers 401 or 403
    itself would also pass it, so the project setting is the real control.
-6. It runs `npm ci` and `npm run db:migrate` at the resolved SHA, then records
-   the applied migrations before and after. A migration failure stops the run
-   and the domain stays on the old deployment. The workflow refuses to promote
-   unless every migration file the ref carries shows as applied, so a
-   migration that deletes an earlier ledger row also stops the run.
+6. It runs `npm ci` at the resolved SHA, checks that the migration files on
+   disk are exactly the names and contents guard 4 approved from the Git tree,
+   then runs `npm run db:migrate` and records the applied migrations before and
+   after. A migration failure stops the run and the domain stays on the old
+   deployment. The workflow refuses to promote unless the applied set equals
+   the approved set exactly: a missing row (a migration that did not apply, or
+   deleted an earlier row) or an extra one (a file guard 4 never saw) stops the
+   run before promote.
 7. It promotes the build and verifies, in this order: the production alias
    resolves to the promoted deployment ID, the deployment's `gitSha` equals the
    resolved SHA, and `/api/listings?countOnly=1` answers 200 with a numeric
@@ -263,9 +273,12 @@ writes to a backup branch. Before redeploying, compare that backup branch for
 likes, listings and admin edits made after the restore point, and re-apply them
 by hand.
 
-**Promote or verification failed.** The production domain may already point at
-the new build. Use Instant Rollback to the previous deployment. The
-compatibility rule makes that safe.
+**Promote or verification failed.** First compare where the production alias
+points now with the "Serving before" deployment ID in the summary. If they are
+the same, promotion never moved traffic and the old deployment is still
+serving: do not roll back, because Instant Rollback would go one release
+further back. If the alias moved to the new build, use Instant Rollback to the
+previous deployment. The compatibility rule makes that safe.
 
 **First dispatch after a reconcile.** Compare the migration set in `main` with the
 production `schema_migrations` table and with the serving app before you
