@@ -1,0 +1,168 @@
+name: Deploy
+
+# The only path to production: build on Vercel without moving the domain,
+# migrate the database, then promote. See "Deploy to production" in README.md.
+# Guard and verification logic lives in scripts/deploy/deploy.ts (unit-tested in
+# tests/deploy-guards.test.ts) and runs from the trusted checkout of this
+# workflow's own commit, never from the ref being deployed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to deploy. Empty deploys the main commit this run was dispatched at.
+        type: string
+        required: false
+        default: ""
+      allow_unmerged:
+        description: Skip the on-main and CI-green guards (a warning goes in the summary). Migrations still run.
+        type: boolean
+        required: false
+        default: false
+      environment:
+        description: Target environment. Leave as production unless rehearsing.
+        type: choice
+        options: [production, rehearsal]
+        required: false
+        default: production
+
+permissions:
+  contents: read # check out the workflow's commit and the ref
+  checks: read # read CI results for guard 2
+  actions: read # list and read ci.yml runs and attempts for guard 2
+
+# A running deploy is never cancelled. GitHub keeps at most one pending run per
+# group, so a newer dispatch replaces an older pending one.
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, migrate, promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Deployment branches for `production` are limited to main, so only the
+    # workflow file on main can read its secrets.
+    environment: ${{ inputs.environment }}
+    env:
+      DEPLOY_CLI: ${{ github.workspace }}/trusted/scripts/deploy/deploy.ts
+      TARGET_ENV: ${{ inputs.environment }}
+      # The Vercel CLI is pinned to an exact version by
+      # scripts/deploy/vercel-cli/package-lock.json. Update it deliberately and rehearse.
+      VERCEL_BIN: ${{ github.workspace }}/trusted/scripts/deploy/vercel-cli/node_modules/.bin/vercel
+    steps:
+      - name: Check out the workflow's own commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: trusted/.nvmrc
+          package-manager-cache: false
+
+      - name: Resolve the ref to one SHA
+        working-directory: trusted
+        env:
+          REF_INPUT: ${{ inputs.ref }}
+          ALLOW_UNMERGED: ${{ inputs.allow_unmerged }}
+          PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
+        run: node "$DEPLOY_CLI" resolve
+        id: resolve
+
+      - name: "Guard 1: the SHA is on main"
+        working-directory: trusted
+        run: node "$DEPLOY_CLI" guard-main
+
+      - name: "Guard 2: CI is green on that exact commit"
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$DEPLOY_CLI" guard-ci
+
+      - name: "Guard 3: the ref can be rebuilt"
+        working-directory: trusted
+        run: node "$DEPLOY_CLI" guard-rebuild
+
+      - name: "Guard 4: the schema is compatible with the ref"
+        id: schema
+        working-directory: trusted
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
+        run: node "$DEPLOY_CLI" guard-schema
+
+      - name: Install the pinned Vercel CLI
+        working-directory: trusted/scripts/deploy/vercel-cli
+        run: npm ci --no-audit --no-fund
+
+      - name: Check out the ref to deploy
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build on Vercel without moving the domain
+        working-directory: app
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: node "$DEPLOY_CLI" deploy
+
+      - name: Check that the staged URL refuses anonymous requests
+        working-directory: trusted
+        run: node "$DEPLOY_CLI" check-staged
+
+      - name: Install dependencies for the migration
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+
+      - name: Migrate the database
+        working-directory: app
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          EMAIL_HASH_KEY: ${{ secrets.EMAIL_HASH_KEY }}
+        run: npm run db:migrate
+
+      - name: Record the applied migrations
+        # Runs after a failed or cancelled migrate too, so the summary shows
+        # which files committed.
+        if: ${{ always() && steps.schema.outcome == 'success' }}
+        working-directory: trusted
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+        run: node "$DEPLOY_CLI" migrations-after
+
+      - name: Promote the deployment
+        working-directory: app
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: node "$DEPLOY_CLI" promote
+
+      - name: Verify production
+        working-directory: trusted
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
+        run: node "$DEPLOY_CLI" verify
+
+      - name: Job summary
+        if: ${{ always() }}
+        working-directory: trusted
+        env:
+          JOB_STATUS: ${{ job.status }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
+        run: node "$DEPLOY_CLI" report

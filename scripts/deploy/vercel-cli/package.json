@@ -1,0 +1,9 @@
+{
+  "name": "deploy-vercel-cli",
+  "private": true,
+  "description": "Pins the Vercel CLI that .github/workflows/deploy.yml runs. Install with `npm ci` in this directory.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "vercel": "66.6.0"
+  }
+}

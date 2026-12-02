@@ -101,16 +101,43 @@ ledger logic live in `.github/scripts/ai-review.ts`, with tests in
 
 ## Deploy with Vercel
 
-Connect a Vercel project to this repository with `main` as the production
-branch. Keep Git Fork Protection on. Use an isolated project and synthetic
-database for a rehearsal. Store deployment credentials in Vercel's environment
-settings and keep them out of GitHub Actions.
+Production deploys only through the **Deploy** workflow
+([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)), which a
+repository writer dispatches by hand. Merging to `main` deploys nothing. The
+workflow builds on Vercel without moving the production domain, migrates the
+database, then promotes the build.
+
+> [!NOTE]
+> **Cutover pending.** Until the owner completes the cutover steps in the pull
+> request that added this workflow, Vercel's Git integration still deploys every
+> merge to `main`, and the live build command still runs `db:migrate`. Remove
+> this note in the cutover change.
+
+### One-time setup
+
+Use an isolated Vercel project and a synthetic database for the `rehearsal`
+environment. Never point it at production data.
+
+| Where | Setting |
+| --- | --- |
+| GitHub environments `production` and `rehearsal` | Secrets `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `DATABASE_URL_UNPOOLED` and `EMAIL_HASH_KEY`. Use each environment's own values. |
+| GitHub environment `production` | Deployment branches limited to `main`, so only the workflow file on `main` can read the secrets. |
+| GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). Set it on `rehearsal`. |
+| Vercel project, Settings, Git | Repository disconnected. `vercel.json` also turns Git deployments off for every branch. |
+| Vercel project, Build Command | `npm run db:apply-artwork && npm run build`. The workflow runs the migrations, so the build never does. |
+| Vercel project, Deployment Protection | Standard Protection on. It keeps the staged deployment's generated URL private until migration finishes. The workflow refuses to continue if an anonymous request to that URL succeeds. |
+
+The `EMAIL_HASH_KEY` secret must equal the key the deployed app reads. Keep the
+same key wherever an environment reads the same database.
+
+### App environment variables
+
+Set these in the Vercel project's environment settings.
 
 | Variable | Purpose |
 | --- | --- |
 | `APP_BASE_URL` | Canonical site origin for the environment. |
 | `DATABASE_URL` | Postgres connection string for the app. Use the pooled URL for Neon. |
-| `DATABASE_URL_UNPOOLED` | Direct Postgres connection for remote migrations. Run migrations from an authorised environment. |
 | `EMAIL_HASH_KEY` | Secret of at least 32 characters. Keep the same key wherever an environment reads the same database. Use an independent key for a separate database. |
 | `RESEND_API_KEY`, `MAGIC_LINK_FROM` | Configure and verify email delivery before enabling sign-in. The `MAGIC_LINK_FROM` domain must show as verified in Resend, with Resend's DKIM and bounce DNS records published. Otherwise Resend refuses every send and sign-in answers 503. The console sender is for local use. |
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
@@ -118,20 +145,50 @@ settings and keep them out of GitHub Actions.
 
 ### Deploy to production
 
-1. Merge a PR into protected `main` once it is up to date, its review
-   conversations are resolved, and both required checks pass.
-   The checks are `Lint, typecheck, test, build` and `End-to-end (Playwright)`.
-2. Vercel deploys the new `main` commit automatically. In the live project's
-   **Deployments** tab, confirm the deployment matches that commit, is
-   **Ready** and **Current**, and serves `greenwichpnc.org.au`.
-3. Open the directory and check that the crest and listing images load. Query
-   `/api/listings?countOnly=1` on the live domain and expect HTTP 200 with a
-   numeric `count`. Check that `/admin` redirects a signed-out visitor to
-   sign-in.
-4. Request a sign-in link on the live site for a mailbox you control and
-   confirm it arrives and signs you in. A passing build does not show that
+1. Merge the PR into protected `main` once it is up to date, its review
+   conversations are resolved, and the required checks pass. The merge deploys
+   nothing.
+2. Open **Actions**, **Deploy**, **Run workflow** on `main`. Leave `ref` empty to
+   deploy the `main` commit the run was dispatched at, or give a branch, tag or
+   SHA. Leave `allow_unmerged` off and `environment` on `production`.
+3. The workflow resolves the ref to one full SHA, then checks these guards
+   before it builds anything. A failed guard stops the run.
+
+   | Guard | Refuses when |
+   | --- | --- |
+   | 1. On `main` | The SHA is not reachable from `origin/main`. |
+   | 2. CI green | The newest `ci.yml` push run on `main` for that exact SHA, at its latest attempt, is not completed and successful. A pending run fails with "CI still running", and no run fails with "no CI result". A green PR run never counts. |
+   | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`. Use Instant Rollback for that revision. |
+   | 4. Schema | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. |
+
+   `allow_unmerged` skips guards 1 and 2, and the summary opens with a warning.
+   Guards 3 and 4 always apply, and the override still runs the ref's
+   migrations, so production can drift from `main`. Use it only for a commit you
+   have read. Only the two owners have write access, which is what limits this.
+   Guards 1 to 3 make no Vercel or database call. Guard 4 only reads.
+4. The workflow runs `vercel deploy --prod --skip-domain`, which builds on
+   Vercel and leaves `greenwichpnc.org.au` on the old deployment. A failed
+   build stops the run before the database is touched.
+5. It checks that an anonymous request to the staged URL is refused.
+6. It runs `npm ci` and `npm run db:migrate` at the resolved SHA, then records
+   the applied migrations before and after. A migration failure stops the run
+   and the domain stays on the old deployment.
+7. It promotes the build and verifies, in this order: the production alias
+   resolves to the promoted deployment ID, the deployment's `gitSha` equals the
+   resolved SHA, and `/api/listings?countOnly=1` answers 200 with a numeric
+   `count`.
+8. The job summary shows the SHA, the deployment ID, the alias result, the
+   `gitSha` match, the migrations before, after and committed, and the smoke
+   test. If a check fails the job goes red and the summary links the recovery
+   and rollback steps.
+9. Request a sign-in link on the live site for a mailbox you control and
+   confirm it arrives and signs you in. A passing deploy does not show that
    email delivery works. If the request fails, the Vercel function logs show
    Resend's status and message on an `[email] Resend failed` line.
+
+**Concurrency.** Runs share the group `deploy-production` (or `deploy-rehearsal`)
+and a running deploy is never cancelled. GitHub keeps one pending run per group,
+so dispatching again replaces an older pending run, not the running one.
 
 Sign-in emails share Resend's free-tier allowance (100 a day, 3,000 a
 month) with directory notifications. The app caps sign-in links at 60 per UTC
@@ -144,18 +201,55 @@ of requests can't use up the notification allowance. Raise
 date before then. A unit test fails once it lapses.
 
 Keep privately managed website artwork in the live database's `site_artwork`
-table. Configure that project's build command as
-`npm run db:migrate && npm run db:apply-artwork && npm run build`. A build
-requires every artwork file in its set. Rehearsals use the bundled placeholders
-with the default build command.
-When replacing artwork, bump `STATIC_ARTWORK_VERSION` and, if the share
-image changes, rename its file and update its references and redirects.
+table. The Vercel build command applies it, and a build requires every artwork
+file in its set. A rehearsal needs a row for every expected asset, filled with
+neutral placeholder images. Never use real provider artwork or photos of
+children. When replacing artwork, bump `STATIC_ARTWORK_VERSION` and, if the
+share image changes, rename its file and update its references and redirects.
+
+### Migration compatibility rule
+
+An old deployment serves traffic while the migration runs and before promote,
+and it keeps serving after a failed migration. So every release's migrations
+must be **expand-only** and work with the previous release's code: add tables,
+columns and indexes, and make constraints looser. Ship drops and renames in a
+later release, once no live code uses them.
+
+Mark a migration that drops or renames anything with a line `-- contract`.
+Guard 4 then lets it deploy only on its own, once the release that stopped
+using the column is the one serving. Unmarked destructive SQL gets no such
+protection, so mark it.
+
+### Recover from a failed deploy
+
+**The migration failed partway.** The old app keeps serving, because the build
+was never promoted. The summary lists the files that committed. The runner
+stops at the first failing file, and that file never committed. Fix the file in
+a PR instead of appending a new migration, merge it, and dispatch again. Files
+that already committed are skipped.
+
+Use Neon point-in-time restore only as a last resort. The free plan keeps 6
+hours or 1 GB of history, whichever runs out first, so check the current limit
+in Neon before relying on it. A restore rewinds the branch and moves later
+writes to a backup branch. Before redeploying, compare that backup branch for
+likes, listings and admin edits made after the restore point, and re-apply them
+by hand.
+
+**Promote or verification failed.** The production domain may already point at
+the new build. Use Instant Rollback to the previous deployment. The
+compatibility rule makes that safe.
+
+**First dispatch after a reconcile.** Compare the migration set in `main` with the
+production `schema_migrations` table and with the serving app before you
+dispatch.
 
 ### Roll back production
 
+Before any rollback, check which deployment the production alias points at.
+
 1. In the live project's Vercel **Overview**, click **Instant Rollback** on
-   the Production Deployment tile. On Hobby, Vercel offers the previous
-   production deployment.
+   the Production Deployment tile. On Hobby, Vercel offers only the
+   immediately previous production deployment. For anything older, fix forward.
 2. Check that the selected build can read the current Neon schema. Builds
    from before migration `0010` require the earlier schema. Instant Rollback
    switches traffic to an existing build. Handle any database restore
@@ -166,6 +260,9 @@ image changes, rename its file and update its references and redirects.
    is ready, use **Undo Rollback** to promote the verified deployment and
    resume automatic assignment.
 
-For a permanent code rollback, open a revert PR. If the revert removes
-`db:apply-artwork`, update the live project's build command before deploying
-the revert. [Vercel Instant Rollback documentation](https://vercel.com/docs/instant-rollback)
+**Rollback by dispatch.** Dispatching an older ref works only when it passes
+guards 2 to 4. In practice that means a code-only rollback with no migration in
+between. Otherwise fix forward.
+
+For a permanent code rollback, open a revert PR and dispatch it once merged.
+[Vercel Instant Rollback documentation](https://vercel.com/docs/instant-rollback)

@@ -1,0 +1,741 @@
+/**
+ * Logic for .github/workflows/deploy.yml, kept out of the workflow so it can be
+ * unit-tested (tests/deploy-guards.test.ts) and linted.
+ *
+ * Run by the workflow with plain `node` (Node strips the types), from the
+ * trusted checkout of the workflow's own commit. It has no imports outside
+ * node:*, so it needs no `npm ci` and a deployed ref cannot alter the guards.
+ * Keep it free of enums, namespaces and parameter properties, which type
+ * stripping does not support.
+ *
+ * Every command reads its inputs from environment variables and records
+ * progress in a JSON state file, which the final `report` command renders into
+ * the job summary. Secrets are never written to the state file or the summary.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// ---------------------------------------------------------------------------
+// Pure logic
+// ---------------------------------------------------------------------------
+
+export const CI_WORKFLOW = "ci.yml";
+export const DEFAULT_DOMAIN = "greenwichpnc.org.au";
+export const MIGRATIONS_PATH = "db/migrations";
+export const REQUIRED_SCRIPTS = ["db:apply-artwork", "db:migrate"] as const;
+
+const SHA_RE = /^[0-9a-f]{40}$/;
+const MIGRATION_FILE_RE = /^\d{4}_.+\.sql$/;
+
+export type Verdict = { ok: boolean; message: string };
+
+/** A commit-ish typed into the dispatch form. Empty means "use the default". */
+export function validateRefInput(input: string): string {
+  const ref = input.trim();
+  if (ref === "") return "";
+  if (ref.length > 200 || ref.includes("..") || !/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/.test(ref)) {
+    throw new Error(`Invalid ref "${ref.slice(0, 80)}". Use a branch, tag or commit SHA.`);
+  }
+  return ref;
+}
+
+export type WorkflowRun = {
+  id: number;
+  run_number: number;
+  run_attempt: number;
+  status: string | null;
+  conclusion: string | null;
+  head_sha: string;
+  head_branch: string | null;
+  event: string;
+};
+
+/** The newest push run on main for exactly this SHA, or null. */
+export function selectCiRun(runs: WorkflowRun[], sha: string): WorkflowRun | null {
+  const matching = runs.filter((r) => r.head_sha === sha && r.event === "push" && r.head_branch === "main");
+  matching.sort((a, b) => b.run_number - a.run_number);
+  return matching[0] ?? null;
+}
+
+/** Guard 2 verdict for one run attempt. */
+export function evaluateCiRun(run: WorkflowRun | null, sha: string): Verdict {
+  if (!run) return { ok: false, message: `no CI result for ${sha}` };
+  if (run.head_sha !== sha) return { ok: false, message: `no CI result for ${sha}` };
+  if (run.status !== "completed") {
+    return { ok: false, message: `CI still running for ${sha}; dispatch again when green` };
+  }
+  if (run.conclusion !== "success") {
+    return { ok: false, message: `CI did not pass for ${sha} (conclusion: ${run.conclusion ?? "none"})` };
+  }
+  return { ok: true, message: `CI passed for ${sha} (run ${run.id}, attempt ${run.run_attempt})` };
+}
+
+export type RunsApi = {
+  listRuns(sha: string): Promise<WorkflowRun[]>;
+  getRun(id: number): Promise<WorkflowRun>;
+  getAttempt(id: number, attempt: number): Promise<WorkflowRun>;
+};
+
+/**
+ * Guard 2: newest matching run, then its latest attempt, read directly. A
+ * listing can show an older attempt's result, so it never decides the verdict.
+ */
+export async function checkCi(api: RunsApi, sha: string): Promise<Verdict> {
+  const run = selectCiRun(await api.listRuns(sha), sha);
+  if (!run) return evaluateCiRun(null, sha);
+  const latest = await api.getRun(run.id);
+  const attempt = await api.getAttempt(latest.id, latest.run_attempt);
+  return evaluateCiRun(attempt, sha);
+}
+
+/** Guard 3: the ref's package.json can run the current build chain. */
+export function evaluateRebuild(packageJson: string | null): Verdict {
+  const refusal = {
+    ok: false,
+    message: "this revision predates the current build; use Vercel Instant Rollback for it",
+  };
+  if (packageJson === null) return refusal;
+  let scripts: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(packageJson) as { scripts?: Record<string, unknown> };
+    scripts = parsed.scripts ?? {};
+  } catch {
+    return refusal;
+  }
+  const missing = REQUIRED_SCRIPTS.filter((name) => typeof scripts[name] !== "string");
+  return missing.length ? refusal : { ok: true, message: "package.json defines db:apply-artwork and db:migrate" };
+}
+
+export function migrationFiles(names: string[]): string[] {
+  return names.filter((n) => MIGRATION_FILE_RE.test(n)).sort();
+}
+
+/** A migration is destructive (drop or rename) when it carries a `-- contract` line. */
+export function hasContractMarker(sql: string): boolean {
+  return /^[ \t]*--[ \t]*contract\b/im.test(sql);
+}
+
+export type SchemaInput = {
+  /** Names in the production schema_migrations table. */
+  applied: string[];
+  /** The ref's migration files, name to SQL. */
+  refMigrations: Record<string, string>;
+  /** Migration files at the serving deployment's gitSha. Null when unknown. */
+  serving: string[] | null;
+};
+
+export type SchemaVerdict = Verdict & {
+  reasons: string[];
+  pending: string[];
+  contractPending: string[];
+};
+
+const list = (names: string[]) => names.join(", ");
+
+/** Guard 4: the schema is compatible with the ref. */
+export function evaluateSchema(input: SchemaInput): SchemaVerdict {
+  const appliedSet = new Set(input.applied);
+  const refNames = migrationFiles(Object.keys(input.refMigrations));
+  const refSet = new Set(refNames);
+  const reasons: string[] = [];
+
+  const unknownToRef = [...appliedSet].filter((n) => !refSet.has(n)).sort();
+  if (unknownToRef.length) {
+    reasons.push(
+      `ref older than the schema: production has applied ${list(unknownToRef)}, which this ref lacks. ` +
+        "Fix forward, or use Vercel Instant Rollback to the immediately previous deployment.",
+    );
+  }
+
+  const pending = refNames.filter((n) => !appliedSet.has(n));
+  const contractPending = pending.filter((n) => hasContractMarker(input.refMigrations[n] ?? ""));
+  if (contractPending.length) {
+    if (pending.length > 1) {
+      reasons.push(
+        `unsafe drop: contract migration ${list(contractPending)} must ship alone, but pending files are ${list(pending)}.`,
+      );
+    }
+    if (input.serving === null) {
+      reasons.push(
+        `unsafe drop: contract migration ${list(contractPending)} is pending and the serving deployment's migration set could not be read.`,
+      );
+    } else {
+      const servingSet = new Set(input.serving);
+      const notServing = [...appliedSet].filter((n) => !servingSet.has(n)).sort();
+      const notApplied = [...servingSet].filter((n) => !appliedSet.has(n)).sort();
+      if (notServing.length || notApplied.length) {
+        reasons.push(
+          `unsafe drop: contract migration ${list(contractPending)} is pending, but the serving deployment's migrations differ from the applied set` +
+            ` (applied but not serving: ${list(notServing) || "none"}; serving but not applied: ${list(notApplied) || "none"}).` +
+            " Ship the release that stops using the column first, and let it serve.",
+        );
+      }
+    }
+  }
+
+  return {
+    ok: reasons.length === 0,
+    message: reasons.length ? reasons.join(" ") : `schema compatible; pending: ${list(pending) || "none"}`,
+    reasons,
+    pending,
+    contractPending,
+  };
+}
+
+/** Anonymous access to the staged URL must be refused (Deployment Protection). */
+export function isStagedRefused(status: number, location: string | null): boolean {
+  if (status === 401 || status === 403) return true;
+  if (status >= 300 && status < 400 && location) {
+    try {
+      const host = new URL(location, "https://staged.invalid").hostname;
+      return host === "vercel.com" || host.endsWith(".vercel.com");
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** The smoke test answer: a numeric `count`. */
+export function parseListingsCount(body: string): number | null {
+  try {
+    const value = (JSON.parse(body) as { count?: unknown }).count;
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export type Deployment = {
+  id: string;
+  url: string;
+  readyState: string;
+  target: string | null;
+  gitSha: string | null;
+};
+
+/**
+ * Reads a deployment from a Vercel API response. A Vercel Git deployment
+ * records its commit as githubCommitSha rather than the gitSha we set, so a
+ * serving deployment from before the cutover still has a readable commit.
+ */
+export function parseDeployment(json: unknown): Deployment {
+  const d = (json ?? {}) as Record<string, unknown>;
+  const meta = (d.meta ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+  const id = str(d.id) ?? str(d.uid);
+  if (!id) throw new Error("Vercel returned a deployment without an id.");
+  return {
+    id,
+    url: str(d.url) ?? "",
+    readyState: str(d.readyState) ?? str(d.status) ?? "UNKNOWN",
+    target: str(d.target),
+    gitSha: str(meta.gitSha) ?? str(meta.githubCommitSha),
+  };
+}
+
+export type ProductionCheck = {
+  aliasId: string | null;
+  aliasGitSha: string | null;
+  promotedId: string;
+  expectedSha: string;
+  count: number | null;
+};
+
+export type CheckResult = { name: string; ok: boolean; detail: string };
+
+/** Post-promote verification, in the order the design requires. */
+export function evaluateProduction(c: ProductionCheck): CheckResult[] {
+  return [
+    {
+      name: "Production alias resolves to the promoted deployment",
+      ok: c.aliasId === c.promotedId,
+      detail: `alias → ${c.aliasId ?? "not found"}, promoted ${c.promotedId}`,
+    },
+    {
+      name: "Deployment gitSha equals the resolved SHA",
+      ok: c.aliasGitSha === c.expectedSha,
+      detail: `gitSha ${c.aliasGitSha ?? "missing"}, expected ${c.expectedSha}`,
+    },
+    {
+      name: "Smoke test: /api/listings?countOnly=1 returns 200 with a numeric count",
+      ok: c.count !== null,
+      detail: c.count === null ? "no numeric count" : `count ${c.count}`,
+    },
+  ];
+}
+
+/** Applied migrations through a query runner (psql in the workflow). */
+export function readAppliedMigrations(run: (sql: string) => string): string[] {
+  if (run("SELECT to_regclass('public.schema_migrations') IS NOT NULL").trim() !== "t") return [];
+  return run("SELECT name FROM schema_migrations ORDER BY name")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+export function teamQuery(orgId: string): string {
+  return orgId.startsWith("team_") ? `?teamId=${encodeURIComponent(orgId)}` : "";
+}
+
+// ---------------------------------------------------------------------------
+// Git
+// ---------------------------------------------------------------------------
+
+function git(args: string[], cwd: string): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function tryRevParse(name: string, cwd: string): string | null {
+  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`], {
+    cwd,
+    encoding: "utf8",
+  });
+  const out = r.stdout.trim();
+  return r.status === 0 && SHA_RE.test(out) ? out : null;
+}
+
+/** Resolves the dispatch ref to one full SHA. Every later step uses it. */
+export function resolveSha(refInput: string, defaultSha: string, cwd: string): string {
+  const ref = validateRefInput(refInput);
+  if (ref === "") {
+    if (!SHA_RE.test(defaultSha)) throw new Error("The workflow commit SHA is not a full SHA.");
+    return defaultSha;
+  }
+  for (const candidate of [`origin/${ref}`, `refs/tags/${ref}`, ref]) {
+    const sha = tryRevParse(candidate, cwd);
+    if (sha) return sha;
+  }
+  git(["fetch", "--no-tags", "origin", ref], cwd);
+  const fetched = tryRevParse("FETCH_HEAD", cwd);
+  if (!fetched) throw new Error(`Could not resolve "${ref}" to a commit.`);
+  return fetched;
+}
+
+/** Guard 1: the SHA is reachable from origin/main. */
+export function isOnMain(sha: string, cwd: string): boolean {
+  const r = spawnSync("git", ["merge-base", "--is-ancestor", sha, "origin/main"], { cwd, encoding: "utf8" });
+  if (r.status === 0) return true;
+  if (r.status === 1) return false;
+  throw new Error(`git merge-base failed: ${r.stderr.trim() || `exit ${r.status}`}`);
+}
+
+function hasCommit(sha: string, cwd: string): boolean {
+  return tryRevParse(sha, cwd) !== null;
+}
+
+function ensureCommit(sha: string, cwd: string): void {
+  if (!hasCommit(sha, cwd)) git(["fetch", "--no-tags", "origin", sha], cwd);
+}
+
+export function migrationNamesAt(sha: string, cwd: string): string[] {
+  const out = git(["ls-tree", "--name-only", sha, `${MIGRATIONS_PATH}/`], cwd);
+  return migrationFiles(out.split("\n").map((l) => path.posix.basename(l.trim())));
+}
+
+export function readMigrationsAt(sha: string, cwd: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const name of migrationNamesAt(sha, cwd)) {
+    result[name] = git(["show", `${sha}:${MIGRATIONS_PATH}/${name}`], cwd);
+  }
+  return result;
+}
+
+function readFileAt(sha: string, file: string, cwd: string): string | null {
+  const r = spawnSync("git", ["show", `${sha}:${file}`], { cwd, encoding: "utf8" });
+  return r.status === 0 ? r.stdout : null;
+}
+
+// ---------------------------------------------------------------------------
+// External services
+// ---------------------------------------------------------------------------
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set.`);
+  return value;
+}
+
+function githubApi(token: string, repo: string): RunsApi {
+  const base = process.env.GITHUB_API_URL ?? "https://api.github.com";
+  const get = async (suffix: string): Promise<unknown> => {
+    const res = await fetch(`${base}/repos/${repo}/${suffix}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+    if (!res.ok) throw new Error(`GitHub API ${suffix.split("?")[0]} answered ${res.status}.`);
+    return res.json();
+  };
+  return {
+    async listRuns(sha) {
+      const query = new URLSearchParams({ event: "push", branch: "main", head_sha: sha, per_page: "100" });
+      const body = (await get(`actions/workflows/${CI_WORKFLOW}/runs?${query}`)) as { workflow_runs?: WorkflowRun[] };
+      return body.workflow_runs ?? [];
+    },
+    getRun: async (id) => (await get(`actions/runs/${id}`)) as WorkflowRun,
+    getAttempt: async (id, attempt) => (await get(`actions/runs/${id}/attempts/${attempt}`)) as WorkflowRun,
+  };
+}
+
+type VercelConfig = { token: string; orgId: string; projectId: string | null };
+
+function vercelConfig(needProject: boolean): VercelConfig {
+  return {
+    token: requireEnv("VERCEL_TOKEN"),
+    orgId: requireEnv("VERCEL_ORG_ID"),
+    projectId: needProject ? requireEnv("VERCEL_PROJECT_ID") : (process.env.VERCEL_PROJECT_ID ?? null),
+  };
+}
+
+/** A deployment by id or hostname, or null when Vercel has none (404). */
+async function getDeployment(idOrHost: string, cfg: VercelConfig): Promise<Deployment | null> {
+  const res = await fetch(`https://api.vercel.com/v13/deployments/${encodeURIComponent(idOrHost)}${teamQuery(cfg.orgId)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Vercel API answered ${res.status} for deployment ${idOrHost}.`);
+  return parseDeployment(await res.json());
+}
+
+function psqlRunner(url: string): (sql: string) => string {
+  return (sql) => {
+    // Not execFileSync: its error message would repeat the connection string.
+    const r = spawnSync(process.env.PSQL_BIN ?? "psql", [url, "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-c", sql], {
+      encoding: "utf8",
+      env: { ...process.env, PGCONNECT_TIMEOUT: "20" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (r.error || r.status !== 0) {
+      const detail = (r.stderr ?? "").replaceAll(url, "[database url]").trim().split("\n")[0] ?? "";
+      throw new Error(`psql failed (${r.error ? r.error.message : `exit ${r.status}`}): ${detail}`);
+    }
+    return r.stdout;
+  };
+}
+
+function vercelCli(args: string[], cwd: string): string {
+  const r = spawnSync(process.env.VERCEL_BIN ?? "vercel", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`vercel ${args[0]} failed with exit code ${r.status}.`);
+  return r.stdout;
+}
+
+// ---------------------------------------------------------------------------
+// State and summary
+// ---------------------------------------------------------------------------
+
+export type State = {
+  targetEnv?: string;
+  refInput?: string;
+  allowUnmerged?: boolean;
+  sha?: string;
+  domain?: string;
+  guards?: Record<string, string>;
+  servingBefore?: { id: string | null; gitSha: string | null };
+  migrationsBefore?: string[];
+  pending?: string[];
+  migrationsAfter?: string[];
+  stagedId?: string;
+  stagedUrl?: string;
+  stagedAnonymous?: string;
+  promoted?: boolean;
+  checks?: CheckResult[];
+  failure?: string;
+};
+
+function statePath(): string {
+  return process.env.DEPLOY_STATE ?? path.join(process.env.RUNNER_TEMP ?? tmpdir(), "deploy-state.json");
+}
+
+export function loadState(): State {
+  const file = statePath();
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as State) : {};
+}
+
+export function saveState(patch: Partial<State>): State {
+  const next = { ...loadState(), ...patch };
+  writeFileSync(statePath(), JSON.stringify(next, null, 2));
+  return next;
+}
+
+function recordGuard(name: string, result: string): void {
+  saveState({ guards: { ...loadState().guards, [name]: result } });
+}
+
+function summary(markdown: string): void {
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
+  else console.log(markdown);
+}
+
+function setOutput(name: string, value: string): void {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+}
+
+function domain(): string {
+  const value = (process.env.PRODUCTION_DOMAIN ?? "").trim() || DEFAULT_DOMAIN;
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value)) throw new Error("PRODUCTION_DOMAIN is not a hostname.");
+  return value;
+}
+
+const code = (s: string) => `\`${s}\``;
+
+export function renderReport(state: State, jobStatus: string, repo: string, aliasNow: string | null | undefined): string {
+  const lines: string[] = [];
+  const guards = Object.entries(state.guards ?? {}).map(([k, v]) => `${k}: ${v}`);
+  lines.push(`## Deploy ${jobStatus === "success" ? "succeeded" : "did not complete"}`, "");
+  lines.push("| Item | Value |", "| --- | --- |");
+  lines.push(`| Environment | ${state.targetEnv ?? "unknown"} |`);
+  lines.push(`| Ref input | ${state.refInput ? code(state.refInput) : "(empty: workflow commit)"} |`);
+  lines.push(`| Resolved SHA | ${state.sha ? code(state.sha) : "not resolved"} |`);
+  lines.push(`| allow_unmerged | ${state.allowUnmerged ? "**true**" : "false"} |`);
+  lines.push(`| Guards | ${guards.join("; ") || "none ran"} |`);
+  lines.push(`| Serving before | ${state.servingBefore?.id ? code(state.servingBefore.id) : "none"} |`);
+  lines.push(`| Staged deployment | ${state.stagedId ? `${code(state.stagedId)} (${state.stagedUrl ?? ""})` : "not created"} |`);
+  lines.push(`| Anonymous staged request | ${state.stagedAnonymous ?? "not checked"} |`);
+  lines.push(`| Promoted | ${state.promoted ? "yes" : "no"} |`);
+  lines.push("");
+  lines.push("### Migrations");
+  const before = state.migrationsBefore;
+  const after = state.migrationsAfter;
+  lines.push(`- Applied before: ${before ? list(before.map(code)) || "none" : "not read"}`);
+  lines.push(`- Applied after: ${after ? list(after.map(code)) || "none" : "not read"}`);
+  if (before && after) {
+    const committed = after.filter((n) => !before.includes(n));
+    lines.push(`- Committed by this run: ${committed.length ? list(committed.map(code)) : "none"}`);
+  }
+  if (state.checks?.length) {
+    lines.push("", "### Verification");
+    for (const c of state.checks) lines.push(`- ${c.ok ? "✅" : "❌"} ${c.name}: ${c.detail}`);
+  }
+  if (state.failure) lines.push("", `### Failure`, "", state.failure);
+  if (jobStatus !== "success") {
+    if (!state.promoted && state.servingBefore) {
+      const unchanged = aliasNow === state.servingBefore.id;
+      lines.push(
+        "",
+        unchanged
+          ? `Production domain is unchanged: it still serves ${code(aliasNow ?? "")}.`
+          : `**Check production now.** The domain served ${code(state.servingBefore.id ?? "nothing")} before this run and now resolves to ${code(aliasNow ?? "unknown")}.`,
+      );
+    }
+    lines.push(
+      "",
+      `Recovery steps: https://github.com/${repo}/blob/main/README.md#recover-from-a-failed-deploy`,
+      "Rollback steps: " + `https://github.com/${repo}/blob/main/README.md#roll-back-production`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+type Command = () => Promise<void>;
+
+const cwd = () => process.cwd();
+
+const commands: Record<string, Command> = {
+  async resolve() {
+    const targetEnv = requireEnv("TARGET_ENV");
+    const allowUnmerged = process.env.ALLOW_UNMERGED === "true";
+    if (targetEnv === "production" && process.env.GITHUB_REF !== "refs/heads/main") {
+      throw new Error("A production deploy can only be dispatched from main.");
+    }
+    const sha = resolveSha(process.env.REF_INPUT ?? "", requireEnv("GITHUB_SHA"), cwd());
+    saveState({ targetEnv, refInput: validateRefInput(process.env.REF_INPUT ?? ""), allowUnmerged, sha, domain: domain() });
+    setOutput("sha", sha);
+    console.log(`Resolved ${sha}`);
+    if (allowUnmerged) {
+      summary(
+        [
+          "> [!WARNING]",
+          "> **Unmerged deploy override.** `allow_unmerged` is true, so the on-main and CI-green guards were skipped.",
+          "> This run builds and migrates the production database from a commit that was not checked on `main`.",
+          "",
+        ].join("\n"),
+      );
+    }
+  },
+
+  async "guard-main"() {
+    const state = loadState();
+    const sha = state.sha ?? "";
+    if (state.allowUnmerged) return recordGuard("1 on main", "skipped (override)");
+    if (!isOnMain(sha, cwd())) throw new Error(`${sha} is not reachable from origin/main. Merge it first, or use allow_unmerged.`);
+    recordGuard("1 on main", "pass");
+  },
+
+  async "guard-ci"() {
+    const state = loadState();
+    if (state.allowUnmerged) return recordGuard("2 CI green", "skipped (override)");
+    const verdict = await checkCi(githubApi(requireEnv("GH_TOKEN"), requireEnv("GITHUB_REPOSITORY")), state.sha ?? "");
+    if (!verdict.ok) throw new Error(verdict.message);
+    recordGuard("2 CI green", "pass");
+    console.log(verdict.message);
+  },
+
+  async "guard-rebuild"() {
+    const sha = loadState().sha ?? "";
+    const verdict = evaluateRebuild(readFileAt(sha, "package.json", cwd()));
+    if (!verdict.ok) throw new Error(verdict.message);
+    recordGuard("3 rebuildable", "pass");
+  },
+
+  async "guard-schema"() {
+    const state = loadState();
+    const sha = state.sha ?? "";
+    const dir = cwd();
+    const cfg = vercelConfig(false);
+    const applied = readAppliedMigrations(psqlRunner(requireEnv("DATABASE_URL_UNPOOLED")));
+    const serving = await getDeployment(state.domain ?? domain(), cfg);
+    saveState({ migrationsBefore: applied, servingBefore: { id: serving?.id ?? null, gitSha: serving?.gitSha ?? null } });
+
+    let servingMigrations: string[] | null = null;
+    if (serving?.gitSha && SHA_RE.test(serving.gitSha)) {
+      try {
+        ensureCommit(serving.gitSha, dir);
+        servingMigrations = migrationNamesAt(serving.gitSha, dir);
+      } catch (error) {
+        console.log(`Could not read migrations at the serving commit: ${(error as Error).message}`);
+      }
+    }
+    const verdict = evaluateSchema({ applied, refMigrations: readMigrationsAt(sha, dir), serving: servingMigrations });
+    saveState({ pending: verdict.pending });
+    if (!verdict.ok) throw new Error(verdict.message);
+    recordGuard("4 schema", "pass");
+    console.log(verdict.message);
+  },
+
+  /** Remote build without moving the production domain. Nothing touches the database. */
+  async deploy() {
+    const state = loadState();
+    const sha = state.sha ?? "";
+    const cfg = vercelConfig(true);
+    const out = vercelCli(["deploy", "--prod", "--skip-domain", "--yes", "--meta", `gitSha=${sha}`], cwd());
+    const url = out.trim().split("\n").pop()?.trim() ?? "";
+    if (!/^https:\/\/[^\s/]+\/?$/.test(url)) throw new Error("vercel deploy did not print a deployment URL.");
+    const host = new URL(url).hostname;
+    let deployment: Deployment | null = null;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      deployment = await getDeployment(host, cfg);
+      if (deployment && ["READY", "ERROR", "CANCELED"].includes(deployment.readyState)) break;
+      await sleep(10_000);
+    }
+    if (!deployment) throw new Error("Vercel has no record of the new deployment.");
+    saveState({ stagedId: deployment.id, stagedUrl: host });
+    if (deployment.readyState !== "READY") throw new Error(`Deployment ${deployment.id} ended ${deployment.readyState}.`);
+    if (deployment.gitSha !== sha) throw new Error(`Deployment ${deployment.id} records gitSha ${deployment.gitSha ?? "none"}, expected ${sha}.`);
+    console.log(`Staged ${deployment.id} at ${host}`);
+  },
+
+  /** Deployment Protection must refuse an anonymous request before any migration runs. */
+  async "check-staged"() {
+    const host = loadState().stagedUrl;
+    if (!host) throw new Error("No staged deployment URL recorded.");
+    const res = await fetch(`https://${host}/api/listings?countOnly=1`, { redirect: "manual", headers: { "Cache-Control": "no-store" } });
+    const location = res.headers.get("location");
+    const refused = isStagedRefused(res.status, location);
+    saveState({ stagedAnonymous: refused ? `refused (${res.status})` : `NOT refused (${res.status})` });
+    if (!refused) {
+      throw new Error(`The staged URL answered an anonymous request with ${res.status}. Turn on Standard Deployment Protection before deploying.`);
+    }
+  },
+
+  /** Records the applied migrations after the run, whether it succeeded or not. */
+  async "migrations-after"() {
+    saveState({ migrationsAfter: readAppliedMigrations(psqlRunner(requireEnv("DATABASE_URL_UNPOOLED"))) });
+  },
+
+  async promote() {
+    const id = loadState().stagedId;
+    if (!id) throw new Error("No staged deployment to promote.");
+    vercelConfig(true);
+    vercelCli(["promote", id, "--yes"], cwd());
+    saveState({ promoted: true });
+  },
+
+  async verify() {
+    const state = loadState();
+    const cfg = vercelConfig(false);
+    const host = state.domain ?? domain();
+    let aliasId: string | null = null;
+    let aliasGitSha: string | null = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const aliased = await getDeployment(host, cfg);
+      aliasId = aliased?.id ?? null;
+      aliasGitSha = aliased?.gitSha ?? null;
+      if (aliasId === state.stagedId) break;
+      await sleep(10_000);
+    }
+    let count: number | null = null;
+    for (let attempt = 0; attempt < 6 && count === null; attempt++) {
+      try {
+        const res = await fetch(`https://${host}/api/listings?countOnly=1`, { headers: { "Cache-Control": "no-store" } });
+        if (res.status === 200) count = parseListingsCount(await res.text());
+      } catch {
+        // retry
+      }
+      if (count === null) await sleep(10_000);
+    }
+    const checks = evaluateProduction({
+      aliasId,
+      aliasGitSha,
+      promotedId: state.stagedId ?? "",
+      expectedSha: state.sha ?? "",
+      count,
+    });
+    saveState({ checks });
+    const failed = checks.filter((c) => !c.ok);
+    if (failed.length) throw new Error(`Verification failed: ${failed.map((c) => c.name).join("; ")}.`);
+  },
+
+  /** Final job summary. Never fails the job. */
+  async report() {
+    const state = loadState();
+    let aliasNow: string | null | undefined;
+    if (process.env.JOB_STATUS !== "success" && process.env.VERCEL_TOKEN && process.env.VERCEL_ORG_ID) {
+      try {
+        aliasNow = (await getDeployment(state.domain ?? domain(), vercelConfig(false)))?.id ?? null;
+      } catch {
+        aliasNow = undefined;
+      }
+    }
+    summary(renderReport(state, process.env.JOB_STATUS ?? "unknown", process.env.GITHUB_REPOSITORY ?? "", aliasNow));
+  },
+};
+
+async function main(): Promise<void> {
+  const name = process.argv[2] ?? "";
+  const command = commands[name];
+  if (!command) {
+    console.error(`Unknown command "${name}". Known: ${Object.keys(commands).join(", ")}.`);
+    process.exit(2);
+  }
+  try {
+    await command();
+  } catch (error) {
+    const message = (error as Error).message;
+    console.log(`::error title=deploy ${name}::${message.replaceAll("\n", " ")}`);
+    if (name !== "report") saveState({ failure: `${name}: ${message}` });
+    process.exit(1);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
