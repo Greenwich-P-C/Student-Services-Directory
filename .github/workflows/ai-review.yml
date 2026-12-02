@@ -1,0 +1,135 @@
+# Advisory AI review of same-repository pull requests with OpenCodeReview (OCR)
+# on OpenRouter free models. It never blocks a merge and is not a required check.
+#
+# Trust boundary (decisions D6 and D7 on issue #10):
+# - Trigger is `pull_request`, never `pull_request_target`. Fork pull requests get
+#   no secrets, so they get no review. A same-repository branch can edit this file
+#   and read OPENROUTER_API_KEY, which is inside the owners-only write boundary;
+#   the key is a free-tier key.
+# - The checkout is the BASE commit, set explicitly (a plain `pull_request`
+#   checkout is the merge commit). The PR head arrives only as git objects through
+#   `git fetch`, and OCR reads it with `git show`. No PR code is installed or run.
+# - The review is paid for with the free OpenRouter quota (50 requests a day), so
+#   each head SHA gets at most one review attempt. The attempt is written to a
+#   hidden ledger in the sticky comment BEFORE any model call, and runs for one
+#   pull request are serialised by the concurrency group below.
+name: AI review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: OpenCodeReview (advisory)
+    # Same-repository, non-draft, non-Dependabot pull requests only. The helper
+    # checks the same conditions again against the live pull request.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    # Worst case: install and fetch (about 5 min), preview (2), first attempt (10), fallback (6).
+    timeout-minutes: 30
+    permissions:
+      contents: read # check out the base commit
+      pull-requests: write # create and update the sticky review comment
+    env:
+      # Pinned OpenCodeReview release. The hash is the published sha256 of the
+      # linux-amd64 asset (checked against the release digest on 2 December 2026).
+      OCR_VERSION: "1.14.6"
+      OCR_SHA256: a91fea039d7070f8155e8bdaac3b8324e97104fb510ac0fa97de40e622ee3fff
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the base commit (not the merge commit, no PR code)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The helper is read from the base commit on purpose. The pull request that adds it
+      # has no helper on its base yet, so that one pull request is not reviewed; this step
+      # makes it end green with a note instead of failing.
+      - name: Confirm the checkout is the base commit and has the review helper
+        id: helper
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
+            echo "AI review skipped: the checkout is not the pull request base commit ($BASE_SHA)." >> "$GITHUB_STEP_SUMMARY"
+          elif [ ! -f .github/scripts/ai-review.ts ]; then
+            echo "AI review skipped: the base commit has no .github/scripts/ai-review.ts yet. Reviews start on pull requests whose base includes it." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "checked out base commit $BASE_SHA"
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node (runs the helper script from the base commit)
+        if: steps.helper.outputs.present == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Decides whether this event may call a model, and records the head SHA in
+      # the sticky comment first. Needs only the GitHub token, not the model key.
+      - name: Gate and record the attempt
+        id: gate
+        if: steps.helper.outputs.present == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' }}
+          OCR_MODELS: ${{ vars.OCR_MODELS || 'openrouter/free,qwen/qwen3-coder:free' }}
+        run: node .github/scripts/ai-review.ts gate
+
+      - name: Install pinned OpenCodeReview
+        if: steps.gate.outputs.review == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 --max-time 180 -o "$RUNNER_TEMP/bin/ocr" \
+            "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-amd64"
+          echo "${OCR_SHA256}  $RUNNER_TEMP/bin/ocr" | sha256sum --check --strict -
+          chmod +x "$RUNNER_TEMP/bin/ocr"
+          "$RUNNER_TEMP/bin/ocr" --version
+
+      - name: Fetch the PR head as git objects and confirm the checkout is the base
+        if: steps.gate.outputs.review == 'true'
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          echo "checked out base commit $BASE_SHA"
+          git fetch --no-tags --quiet origin "$HEAD_SHA"
+          test "$(git rev-parse "$HEAD_SHA^{commit}")" = "$HEAD_SHA"
+          git merge-base "$BASE_SHA" "$HEAD_SHA" > /dev/null
+          echo "fetched head commit $HEAD_SHA as git objects (not checked out)"
+
+      # The only step that sees OPENROUTER_API_KEY. The helper passes it to OCR
+      # alone, with a minimal environment that has no GitHub token.
+      - name: Review with OpenCodeReview
+        id: review
+        if: always() && steps.gate.outputs.review == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          OCR_BIN: ${{ runner.temp }}/bin/ocr
+          OCR_MODELS: ${{ vars.OCR_MODELS || 'openrouter/free,qwen/qwen3-coder:free' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: node .github/scripts/ai-review.ts run
