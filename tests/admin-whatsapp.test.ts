@@ -6,7 +6,7 @@ import { GET as ownListingsRoute } from "@/app/api/business/listings/route";
 import { POST as mediaUploadRoute } from "@/app/api/media/upload/route";
 import { addAdmin, adminCaller, clearAdminPhone, listAdmins, removeAdmin, setAdminPhone } from "@/lib/admin/admins";
 import { addAllowlistPhone } from "@/lib/admin/allowlist";
-import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { sessionCookieName } from "@/lib/auth/cookies";
 import { createPhoneSession } from "@/lib/auth/tokens";
 import { getViewer, isAdminViewer } from "@/lib/auth/viewer";
 import { collectWhatsAppSignIn, recordWhatsAppMessage, startWhatsAppSignIn } from "@/lib/auth/whatsapp";
@@ -49,7 +49,7 @@ async function whatsAppSignIn(phone: string): Promise<string> {
   );
   const result = await collectWhatsAppSignIn(db.pool, started.cookie, NOW);
   if (result.status !== "signed-in") throw new Error("expected a session");
-  return `${SESSION_COOKIE}=${result.sessionSecret}`;
+  return `${sessionCookieName()}=${result.sessionSecret}`;
 }
 
 describe("admin WhatsApp numbers", () => {
@@ -178,7 +178,7 @@ describe("an admin signed in with WhatsApp", () => {
     // ...and collected afterwards, e.g. by a tablet that was offline.
     const late = await collectWhatsAppSignIn(db.pool, before.cookie, NOW);
     if (late.status !== "signed-in") throw new Error("expected a session");
-    expect(await viewerFor(`${SESSION_COOKIE}=${late.sessionSecret}`)).toMatchObject({ isAdmin: false, adminEmail: null });
+    expect(await viewerFor(`${sessionCookieName()}=${late.sessionSecret}`)).toMatchObject({ isAdmin: false, adminEmail: null });
 
     // A code issued after the number was set gives admin rights.
     expect((await viewerFor(await whatsAppSignIn(ADMIN_PHONE!)))?.adminEmail).toBe(ADMIN);
@@ -216,7 +216,7 @@ describe("an admin signed in with WhatsApp", () => {
     await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     // As the previous build creates them: no phone_proof_seq.
     const { secret } = await createPhoneSession(db.pool, hashPhone(ADMIN_PHONE!), NOW);
-    expect(await viewerFor(`${SESSION_COOKIE}=${secret}`)).toMatchObject({ isAdmin: false, phoneProofSeq: null });
+    expect(await viewerFor(`${sessionCookieName()}=${secret}`)).toMatchObject({ isAdmin: false, phoneProofSeq: null });
   });
 
   it("loses admin rights when the number is changed, cleared and set again, moved, or the admin is removed", async () => {

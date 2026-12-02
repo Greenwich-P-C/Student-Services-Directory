@@ -206,6 +206,9 @@ the link and confirm sign-in works. Use that mailbox for a lightweight
 delivery check and alert on either a failed request or a missing message.
 An hourly check uses up to 24 of the 60 magic links available each UTC day.
 
+The change to `__Host-` cookies requires existing users to sign in again.
+Verify production email sign-in before deploying the cookie change.
+
 ### Deploy to production
 
 1. Merge the PR into protected `main` once it is up to date, its review

@@ -9,7 +9,7 @@ import { GET as meRoute } from "@/app/api/auth/me/route";
 import { GET as ownListingsRoute } from "@/app/api/business/listings/route";
 import { GET as verifyWebhook, POST as webhook } from "@/app/api/whatsapp/webhook/route";
 import { addAllowlistPhone } from "@/lib/admin/allowlist";
-import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { pendingWhatsAppCookieName, sessionCookieName } from "@/lib/auth/cookies";
 import { createPhoneSession, deleteAllSessions, deleteSession, sessionEmail, sessionIdentity } from "@/lib/auth/tokens";
 import { getViewer } from "@/lib/auth/viewer";
 import {
@@ -28,7 +28,6 @@ import {
   reserveReply,
   WHATSAPP_CODE_TTL_MS,
   hashCaller,
-  WHATSAPP_PENDING_COOKIE,
   WHATSAPP_START_LIMIT,
   whatsAppLink,
   whatsAppSimulationEnabled,
@@ -261,7 +260,7 @@ describe("WhatsApp sign-in", () => {
     expect((await ownListingsRoute(request("GET", "/api/business/listings", { cookie: await cookieFor(db.pool, "o@example.test") }))).status).toBe(200);
 
     // Signing out deletes a phone session too.
-    const bearer = listed.slice(`${SESSION_COOKIE}=`.length);
+    const bearer = listed.slice(`${sessionCookieName()}=`.length);
     await deleteSession(db.pool, bearer);
     expect(await getViewer(db.pool, new Headers({ cookie: listed }))).toBeNull();
   });
@@ -271,7 +270,7 @@ describe("WhatsApp sign-in", () => {
     const sameNumber = await phoneCookieFor(db.pool, PARENT);
     const otherNumber = await phoneCookieFor(db.pool, OTHER);
     const business = await cookieFor(db.pool, "o@example.test");
-    expect(await deleteAllSessions(db.pool, phone.slice(`${SESSION_COOKIE}=`.length), NOW)).toBe(2);
+    expect(await deleteAllSessions(db.pool, phone.slice(`${sessionCookieName()}=`.length), NOW)).toBe(2);
     expect(await getViewer(db.pool, new Headers({ cookie: sameNumber }))).toBeNull();
     expect(await getViewer(db.pool, new Headers({ cookie: otherNumber }))).not.toBeNull();
     expect(await getViewer(db.pool, new Headers({ cookie: business }))).not.toBeNull();
@@ -294,11 +293,16 @@ describe("collect route", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
 
-  it("reports pending, then sets the session cookie and clears the pending one", async () => {
+  it.each(["test", "production"])("reports pending, then sets and clears cookies in %s", async (nodeEnv) => {
+    vi.stubEnv("NODE_ENV", nodeEnv);
+    vi.stubEnv("EMAIL_HASH_KEY", DEV_EMAIL_HASH_KEY);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
-    const cookie = `${WHATSAPP_PENDING_COOKIE}=${started.cookie}`;
+    const cookie = `${pendingWhatsAppCookieName()}=${started.cookie}`;
     const pending = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }));
     expect(await pending.json()).toEqual({ status: "pending", code: started.code });
 
@@ -306,8 +310,17 @@ describe("collect route", () => {
     const done = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }));
     expect(await done.json()).toEqual({ status: "signed-in" });
     const cookies = done.headers.getSetCookie();
-    expect(cookies[0]).toMatch(/^ssd_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000/);
-    expect(cookies[1]).toMatch(/^ssd_wa_pending=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0/);
+    if (nodeEnv === "production") {
+      expect(cookies[0]).toMatch(/^__Host-ssd_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
+      expect(cookies.slice(1)).toEqual([
+        "ssd_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+        "ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+        "__Host-ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+      ]);
+    } else {
+      expect(cookies[0]).toMatch(/^ssd_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000$/);
+      expect(cookies[1]).toBe("ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    }
 
     expect(await (await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }))).json()).toEqual({
       status: "expired",

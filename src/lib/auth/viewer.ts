@@ -1,7 +1,8 @@
 import type { HeaderGetter } from "@/lib/config";
 import type { Queryable } from "@/lib/db/pool";
 import { AppError } from "@/lib/errors";
-import { readCookie, SESSION_COOKIE } from "./sign-in";
+import { sessionCookieName } from "./cookies";
+import { readCookie } from "./sign-in";
 import { sessionIdentity } from "./tokens";
 
 /**
@@ -93,7 +94,7 @@ export async function getViewer(
   headers: HeaderGetter,
   now: Date = new Date(),
 ): Promise<Viewer | null> {
-  const identity = await sessionIdentity(db, readCookie(headers, SESSION_COOKIE), now);
+  const identity = await sessionIdentity(db, readCookie(headers, sessionCookieName()), now);
   if (!identity) return null;
   return identity.kind === "email"
     ? viewerForEmail(db, identity.email)

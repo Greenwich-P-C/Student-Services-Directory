@@ -3,7 +3,7 @@ import type pg from "pg";
 import { approveRevision } from "@/lib/admin/approvals";
 import { createPhoneSession, createSession } from "@/lib/auth/tokens";
 import { hashPhone } from "@/lib/phone";
-import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { sessionCookieName } from "@/lib/auth/cookies";
 import { createListing } from "@/lib/listings/editor";
 import type { ListingRecord, SessionRecord } from "@/lib/listings/editor";
 import { listingYear } from "@/lib/time/sydney";
@@ -106,7 +106,7 @@ export async function makeVisibleListing(
 /** A Cookie header for a fresh session for `email`. */
 export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date()): Promise<string> {
   const { secret } = await createSession(db, email, now);
-  return `${SESSION_COOKIE}=${secret}`;
+  return `${sessionCookieName()}=${secret}`;
 }
 
 /**
@@ -117,7 +117,7 @@ export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date
 export async function phoneCookieFor(db: pg.Pool, phone: string, now: Date = new Date()): Promise<string> {
   const { rows } = await db.query<{ seq: number }>("SELECT nextval('whatsapp_proof_seq') AS seq");
   const { secret } = await createPhoneSession(db, hashPhone(phone), now, rows[0]!.seq);
-  return `${SESSION_COOKIE}=${secret}`;
+  return `${sessionCookieName()}=${secret}`;
 }
 
 export const BASE = "http://localhost:3000";

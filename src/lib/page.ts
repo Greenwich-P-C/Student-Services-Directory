@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getViewer, isAdminViewer, isEmailViewer, type AdminViewer, type EmailViewer, type Viewer } from "@/lib/auth/viewer";
-import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { authCookieOptions, LEGACY_AUTH_COOKIE_NAMES, sessionCookieName } from "@/lib/auth/cookies";
 import { SESSION_TTL_MS } from "@/lib/auth/tokens";
 import { requestNow } from "@/lib/clock";
 import { isProduction } from "@/lib/config";
@@ -67,18 +67,17 @@ export async function requireAdminAction() {
   return { ...ctx, viewer: ctx.viewer as AdminViewer };
 }
 
-export async function setSessionCookie(secret: string) {
-  (await cookies()).set(SESSION_COOKIE, secret, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: isProduction(),
-    path: "/",
-    maxAge: Math.floor(SESSION_TTL_MS / 1000),
-  });
+export async function setSessionCookie(secret: string | null) {
+  const jar = await cookies();
+  const maxAge = secret === null ? 0 : SESSION_TTL_MS / 1000;
+  jar.set(sessionCookieName(), secret ?? "", authCookieOptions(maxAge));
+  if (isProduction()) {
+    for (const name of LEGACY_AUTH_COOKIE_NAMES) jar.set(name, "", authCookieOptions(0));
+  }
 }
 
 export async function clearSessionCookie() {
-  (await cookies()).set(SESSION_COOKIE, "", { httpOnly: true, sameSite: "lax", secure: isProduction(), path: "/", maxAge: 0 });
+  await setSessionCookie(null);
 }
 
 /** Read a single string from FormData; anything else is "". */

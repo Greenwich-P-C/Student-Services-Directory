@@ -1,4 +1,4 @@
-import { completeSignIn, safeNextPath, sessionCookieHeader } from "@/lib/auth/sign-in";
+import { completeSignIn, safeNextPath, sessionCookieHeaders } from "@/lib/auth/sign-in";
 import { getDb } from "@/lib/db/pool";
 import { json, readJson, route } from "@/lib/http";
 
@@ -17,6 +17,6 @@ export const POST = route(async (request: Request) => {
   }
   return json(
     { ok: true, email: signedIn.email, next: safeNextPath(body.next) },
-    { headers: { "set-cookie": sessionCookieHeader(signedIn.sessionSecret) } },
+    { headers: sessionCookieHeaders(signedIn.sessionSecret) },
   );
 });
