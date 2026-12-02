@@ -163,6 +163,10 @@ export function evaluateRefBuildConfig(packageJson: string | null, vercelJson: s
   // others may not exist.
   for (const name of rootEntries) {
     if (OTHER_VERCEL_CONFIG.test(name)) problems.push(`the ref has ${name}; only vercel.json may configure Vercel`);
+    // The CLI reads a compiled .vercel/vercel.json in place of the root one
+    // (in place of nothing, when the root has none) and sends its build
+    // settings with the deployment. Upload filtering does not stop that.
+    if (name.toLowerCase() === ".vercel") problems.push("the ref tracks .vercel/, whose vercel.json the Vercel CLI would read instead of the checked one");
   }
   if (vercelJson !== null) {
     let config: unknown;
@@ -200,7 +204,9 @@ export function evaluateProjectBuildSettings(project: unknown): Verdict {
   // Any other preset can publish a static folder instead of the Next.js app,
   // which would reach READY, migrate and take traffic before the smoke test.
   if (p.framework !== "nextjs") problems.push(`its framework preset is ${JSON.stringify(p.framework ?? null)}, expected "nextjs"`);
-  if (!empty(p.outputDirectory)) problems.push(`it sets an output directory (${JSON.stringify(p.outputDirectory)})`);
+  // An empty string is an override too: Vercel's builder detection then
+  // publishes the frontend as static files instead of building Next.js.
+  if (p.outputDirectory !== undefined && p.outputDirectory !== null) problems.push(`it sets an output directory (${JSON.stringify(p.outputDirectory)})`);
   return problems.length
     ? { ok: false, message: `the Vercel project is not set up for build-then-migrate: ${problems.join("; ")}. See cutover step 6.` }
     : { ok: true, message: "the Vercel project builds with the cutover command" };

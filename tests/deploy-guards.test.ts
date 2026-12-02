@@ -373,6 +373,14 @@ describe("promotion gates", () => {
         expect(verdict.ok).toBe(false);
         expect(verdict.message).toContain(`the ref has ${file}`);
       }
+      // A tracked .vercel/ can carry a compiled vercel.json that the CLI reads instead.
+      for (const withRootJson of [true, false]) {
+        const entries = [...root.filter((n) => withRootJson || n !== "vercel.json"), ".vercel"];
+        const verdict = evaluateRefBuildConfig(pkg(supported), withRootJson ? vercelJson : null, entries);
+        expect(verdict.ok).toBe(false);
+        expect(verdict.message).toContain("the ref tracks .vercel/");
+      }
+      expect(evaluateRefBuildConfig(pkg(supported), vercelJson, [...root, ".vercelignore", "vercel-notes"]).ok).toBe(true);
     });
 
     it("requires the project to build with exactly the cutover command and run nothing else", () => {
@@ -382,6 +390,10 @@ describe("promotion gates", () => {
       expect(evaluateProjectBuildSettings({ ...good, framework: null }).message).toContain('framework preset is null, expected "nextjs"');
       expect(evaluateProjectBuildSettings({ ...good, framework: "vite" }).ok).toBe(false);
       expect(evaluateProjectBuildSettings({ ...good, outputDirectory: "public" }).message).toContain("output directory");
+      // An empty override makes Vercel publish static files; only an unset override passes.
+      expect(evaluateProjectBuildSettings({ ...good, outputDirectory: "" }).message).toContain('output directory ("")');
+      const { outputDirectory: _unset, ...withoutOverride } = good;
+      expect(evaluateProjectBuildSettings(withoutOverride)).toMatchObject({ ok: true });
       // Today's pre-cutover command: production dispatch stays closed until cutover changes it,
       // whatever the ref's own vercel.json says.
       const today = evaluateProjectBuildSettings({ buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" });
@@ -545,6 +557,7 @@ describe("commands, run as the workflow runs them", () => {
   let repoSha = "";
   let wrapperSha = "";
   let tomlSha = "";
+  let compiledSha = "";
 
   type Route = { match: string; status?: number; body?: unknown };
 
@@ -593,6 +606,14 @@ describe("commands, run as the workflow runs them", () => {
     git("add", ".");
     git("commit", "-q", "-m", "toml");
     tomlSha = git("rev-parse", "HEAD");
+    // A ref that drops vercel.json and commits a compiled .vercel/vercel.json, which the CLI reads.
+    git("reset", "-q", "--hard", repoSha);
+    git("rm", "-q", "vercel.json");
+    mkdirSync(path.join(repo, ".vercel"));
+    writeFileSync(path.join(repo, ".vercel/vercel.json"), JSON.stringify({ buildCommand: "npm run db:migrate && npm run build" }));
+    git("add", "-f", ".");
+    git("commit", "-q", "-m", "compiled");
+    compiledSha = git("rev-parse", "HEAD");
     git("reset", "-q", "--hard", repoSha);
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -673,14 +694,17 @@ describe("commands, run as the workflow runs them", () => {
     expect(r.vercelCalls).toEqual([]);
   });
 
-  it("guard-rebuild refuses a wrapped build script or a vercel.toml before any call", () => {
+  it("guard-rebuild refuses a wrapped build script, a vercel.toml or a tracked .vercel/ before any call", () => {
     const wrapped = runCommand("guard-rebuild", { sha: wrapperSha });
     expect(wrapped.status).toBe(1);
     expect(wrapped.out).toContain('script "build"');
     const toml = runCommand("guard-rebuild", { sha: tomlSha });
     expect(toml.status).toBe(1);
     expect(toml.out).toContain("the ref has vercel.toml");
-    for (const r of [wrapped, toml]) {
+    const compiled = runCommand("guard-rebuild", { sha: compiledSha });
+    expect(compiled.status).toBe(1);
+    expect(compiled.out).toContain("the ref tracks .vercel/");
+    for (const r of [wrapped, toml, compiled]) {
       expect(r.state.guards ?? {}).not.toHaveProperty("3 rebuildable");
       expect(r.calls).toEqual([]);
       expect(r.vercelCalls).toEqual([]);
