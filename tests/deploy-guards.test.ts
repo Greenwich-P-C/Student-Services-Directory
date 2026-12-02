@@ -2,12 +2,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   checkCi,
   domainFor,
   evaluateCiRun,
   evaluateProduction,
+  evaluateProjectDomain,
   evaluateRebuild,
   evaluateSchema,
   evaluateStaged,
@@ -316,8 +318,24 @@ describe("promotion gates", () => {
     expect(parseProtection({ ssoProtection: {} })).toBe(false);
     // A mode that protects previews only leaves a production deployment's generated URL public.
     expect(parseProtection({ ssoProtection: { deploymentType: "preview" } })).toBe(false);
-    expect(parseProtection({ ssoProtection: { deploymentType: "all" } })).toBe(true);
+    // `all` would also challenge the public production domain, so the smoke test could never pass.
+    expect(parseProtection({ ssoProtection: { deploymentType: "all" } })).toBe(false);
+    expect(parseProtection({ ssoProtection: { deploymentType: "prod_deployment_urls_and_all_previews" } })).toBe(true);
     expect(parseProtection({ ssoProtection: { deploymentType: "none" } })).toBe(false);
+  });
+
+  it("accepts only a verified, unredirected production domain of the configured project", () => {
+    const good = { name: "example.org", projectId: "prj_1", verified: true, redirect: null, gitBranch: null };
+    expect(evaluateProjectDomain(good, "example.org", "prj_1").ok).toBe(true);
+    expect(evaluateProjectDomain({ ...good, name: "EXAMPLE.org" }, "example.org", "prj_1").ok).toBe(true);
+    expect(evaluateProjectDomain(null, "example.org", "prj_1").message).toContain("not a domain of the configured");
+    expect(evaluateProjectDomain({ ...good, verified: false }, "example.org", "prj_1").message).toContain("not verified");
+    expect(evaluateProjectDomain({ ...good, verified: undefined }, "example.org", "prj_1").ok).toBe(false);
+    expect(evaluateProjectDomain({ ...good, redirect: "www.example.org" }, "example.org", "prj_1").message).toContain("redirects");
+    expect(evaluateProjectDomain({ ...good, gitBranch: "staging" }, "example.org", "prj_1").message).toContain("branch staging");
+    expect(evaluateProjectDomain({ ...good, projectId: "prj_2" }, "example.org", "prj_1").ok).toBe(false);
+    expect(evaluateProjectDomain({ ...good, name: "other.org" }, "example.org", "prj_1").ok).toBe(false);
+    expect(evaluateProjectDomain("x", "example.org", "prj_1").ok).toBe(false);
   });
 
   it("compares the whole ledger, so a migration that deletes an earlier row is caught", () => {
@@ -383,57 +401,189 @@ describe("Vercel responses and production checks", () => {
 });
 
 describe("commands, run as the workflow runs them", () => {
-  // No network: each case must finish, or refuse, before any call. A call would
-  // fail on the unreachable proxy below and change the outcome.
+  // Each command runs in a child node process with fetch replaced by a stub that
+  // logs every request and answers only from the given routes. psql is a script.
+  const cli = path.resolve("scripts/deploy/deploy.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "deploy-cmd-"));
+  const repo = path.join(dir, "repo");
+  const stub = path.join(dir, "fetch-stub.mjs");
+  const psql = path.join(dir, "psql");
+  let repoSha = "";
+
+  type Route = { match: string; status?: number; body?: unknown };
+
+  beforeAll(() => {
+    writeFileSync(
+      stub,
+      [
+        'import { appendFileSync } from "node:fs";',
+        "const routes = JSON.parse(process.env.FETCH_ROUTES ?? '[]');",
+        "globalThis.fetch = async (input, init) => {",
+        "  const url = String(input);",
+        "  appendFileSync(process.env.FETCH_LOG, `${url} redirect=${init?.redirect ?? 'follow'}\\n`);",
+        "  const route = routes.find((r) => url.includes(r.match));",
+        "  if (!route) throw new Error(`unexpected fetch ${url}`);",
+        "  return new Response(JSON.stringify(route.body ?? {}), { status: route.status ?? 200 });",
+        "};",
+      ].join("\n"),
+    );
+    // An empty database: schema_migrations does not exist yet.
+    writeFileSync(psql, "#!/bin/sh\necho f\n", { mode: 0o755 });
+    mkdirSync(path.join(repo, "db/migrations"), { recursive: true });
+    writeFileSync(path.join(repo, "db/migrations/0001_a.sql"), "SELECT 1;\n");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@example.invalid");
+    git("config", "user.name", "T");
+    git("config", "commit.gpgsign", "false");
+    git("add", ".");
+    git("commit", "-q", "-m", "one");
+    repoSha = git("rev-parse", "HEAD");
+  });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  function runCommand(command: string, state: object, env: Record<string, string> = {}) {
-    const stateFile = path.join(dir, `${command}-${Math.random().toString(36).slice(2)}.json`);
+  function runCommand(command: string, state: object, env: Record<string, string> = {}, routes: Route[] = []) {
+    const id = `${command}-${Math.random().toString(36).slice(2)}`;
+    const stateFile = path.join(dir, `${id}.json`);
+    const log = path.join(dir, `${id}.log`);
     writeFileSync(stateFile, JSON.stringify(state));
-    const result = spawnSync("node", [path.resolve("scripts/deploy/deploy.ts"), command], {
+    writeFileSync(log, "");
+    const result = spawnSync("node", ["--import", pathToFileURL(stub).href, cli, command], {
+      cwd: repo,
       encoding: "utf8",
       env: {
         PATH: process.env.PATH ?? "",
         DEPLOY_STATE: stateFile,
-        HTTPS_PROXY: "http://127.0.0.1:9",
+        FETCH_LOG: log,
+        FETCH_ROUTES: JSON.stringify(routes),
+        PSQL_BIN: psql,
         ...env,
       } as unknown as NodeJS.ProcessEnv,
     });
-    return { status: result.status, out: `${result.stdout}${result.stderr}`, state: JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown> };
+    return {
+      status: result.status,
+      out: `${result.stdout}${result.stderr}`,
+      state: JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown>,
+      calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
+    };
   }
 
-  it("promote refuses before any Vercel call when the ledger lacks a migration the ref carries", () => {
-    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql", "0002_b.sql"], migrationsAfter: ["0002_b.sql"] });
+  const vercelEnv = { VERCEL_TOKEN: "t", VERCEL_ORG_ID: "user_x", VERCEL_PROJECT_ID: "prj_1" };
+
+  it("promote refuses before any call when the ledger lacks a migration the ref carries", () => {
+    // The pending file was applied, but the migration deleted the 0001 ledger row.
+    const state = { stagedId: "dpl_2", pending: ["0002_b.sql"], refMigrationNames: ["0001_a.sql", "0002_b.sql"], migrationsAfter: ["0002_b.sql"] };
+    const r = runCommand("promote", state, vercelEnv);
     expect(r.status).toBe(1);
     expect(r.out).toContain("Not promoting");
     expect(r.out).toContain("0001_a.sql");
-    expect(r.out).not.toContain("VERCEL_TOKEN");
+    expect(r.calls).toEqual([]);
   });
 
   it("promote refuses when the applied set was never read", () => {
-    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql"] });
+    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql"] }, vercelEnv);
     expect(r.status).toBe(1);
     expect(r.out).toContain("Not promoting");
+    expect(r.calls).toEqual([]);
   });
 
-  it("alias-now makes no call and leaves the state alone when guard 4 recorded no baseline", () => {
-    const env = { JOB_STATUS: "failure", VERCEL_TOKEN: "t", VERCEL_ORG_ID: "team_x" };
-    const r = runCommand("alias-now", { guards: { "1 on main": "pass" }, domain: "example.org" }, env);
+  it("alias-now makes no call when guard 4 recorded no baseline", () => {
+    const r = runCommand("alias-now", { guards: { "1 on main": "pass" }, domain: "example.org" }, { JOB_STATUS: "failure", ...vercelEnv });
     expect(r.status).toBe(0);
+    expect(r.calls).toEqual([]);
     expect(r.state).not.toHaveProperty("aliasNow");
   });
 
-  it("report holds no credentials, makes no call, and renders the recorded alias", () => {
+  it("alias-now reads and records the alias once a baseline exists", () => {
+    const routes = [{ match: "/v13/deployments/example.org", body: { id: "dpl_old" } }];
+    const state = { domain: "example.org", servingBefore: { id: "dpl_old", gitSha: null } };
+    const r = runCommand("alias-now", state, { JOB_STATUS: "failure", ...vercelEnv }, routes);
+    expect(r.calls).toHaveLength(1);
+    expect(r.state.aliasNow).toBe("dpl_old");
+  });
+
+  it("report makes no call and renders the recorded alias", () => {
     const r = runCommand("report", { servingBefore: { id: "dpl_old", gitSha: null }, aliasNow: "dpl_old" }, { JOB_STATUS: "failure", GITHUB_REPOSITORY: "o/r" });
     expect(r.status).toBe(0);
     expect(r.out).toContain("Production domain is unchanged");
+    expect(r.calls).toEqual([]);
   });
 
   it("resolve refuses a production dispatch from a branch other than main", () => {
     const r = runCommand("resolve", {}, { TARGET_ENV: "production", GITHUB_REF: "refs/heads/other", GITHUB_SHA: SHA });
     expect(r.status).toBe(1);
     expect(r.out).toContain("only be dispatched from main");
+    expect(r.calls).toEqual([]);
+  });
+
+  describe("guard-schema against Vercel responses", () => {
+    const domainRecord = { name: "example.org", projectId: "prj_1", verified: true, redirect: null, gitBranch: null };
+    const routes = (over: { serving?: Route; domain?: Route; project?: Route } = {}): Route[] => [
+      over.serving ?? { match: "/v13/deployments/example.org", status: 404 },
+      over.domain ?? { match: "/v9/projects/prj_1/domains/example.org", body: domainRecord },
+      over.project ?? { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all_except_custom_domains" } } },
+    ];
+    const env = { ...vercelEnv, DATABASE_URL_UNPOOLED: "postgres://u@127.0.0.1:1/x" };
+    const run = (r: Route[]) => runCommand("guard-schema", { sha: repoSha, domain: "example.org" }, env, r);
+
+    it("passes on a first deploy to a verified domain with Standard Protection", () => {
+      const r = run(routes());
+      expect(r.out).not.toContain("::error");
+      expect(r.status).toBe(0);
+      expect(r.state.guards).toMatchObject({ "4 schema": "pass" });
+      expect(r.state.refMigrationNames).toEqual(["0001_a.sql"]);
+      expect(r.calls).toHaveLength(3);
+    });
+
+    it("refuses an unverified domain before reading protection", () => {
+      const r = run(routes({ domain: { match: "/domains/", body: { ...domainRecord, verified: false } } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("not verified");
+      expect(r.calls).toHaveLength(2);
+    });
+
+    it("refuses a domain the project does not have", () => {
+      const r = run(routes({ domain: { match: "/domains/", status: 404 } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("not a domain of the configured");
+    });
+
+    it("refuses protection that would also block the public domain", () => {
+      const r = run(routes({ project: { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all" } } } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("Standard Protection");
+    });
+
+    it("refuses a domain served by another project", () => {
+      const r = run(routes({ serving: { match: "/v13/deployments/", body: { id: "dpl_x", projectId: "prj_other" } } }));
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("served by project prj_other");
+      expect(r.calls).toHaveLength(1);
+    });
+  });
+
+  it("check-staged refuses when either probe is answered", () => {
+    const routes: Route[] = [
+      { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all_except_custom_domains" } } },
+      { match: "staged.example/api/", status: 200, body: { count: 1 } },
+      { match: "staged.example/", status: 401 },
+    ];
+    const r = runCommand("check-staged", { stagedUrl: "staged.example" }, vercelEnv, routes);
+    expect(r.status).toBe(1);
+    expect(r.state.stagedAnonymous).toContain("/api/listings?countOnly=1 NOT refused (200)");
+    expect(r.calls.filter((c) => c.includes("staged.example")).every((c) => c.endsWith("redirect=manual"))).toBe(true);
+  });
+
+  it("verify runs the smoke test after the alias checks and without following redirects", () => {
+    const routes: Route[] = [
+      { match: "/v13/deployments/example.org", body: { id: "dpl_2", meta: { gitSha: SHA } } },
+      { match: "example.org/api/listings", body: { count: 4 } },
+    ];
+    const r = runCommand("verify", { domain: "example.org", stagedId: "dpl_2", sha: SHA }, vercelEnv, routes);
+    expect(r.status).toBe(0);
+    expect(r.calls).toHaveLength(2);
+    expect(r.calls[0]).toContain("/v13/deployments/");
+    expect(r.calls[1]).toBe("https://example.org/api/listings?countOnly=1 redirect=manual");
   });
 });
 
@@ -477,7 +627,10 @@ describe("ref input and git guards", () => {
     let onMain: string;
     let unmerged: string;
     let linked: string;
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    let dirLinked: string;
+    let noDb: string;
+    // Hooks off: the host's global git hooks must not slow down or alter the fixtures.
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, encoding: "utf8" }).trim();
 
     beforeAll(() => {
       dir = mkdtempSync(path.join(tmpdir(), "deploy-guards-"));
@@ -505,6 +658,21 @@ describe("ref input and git guards", () => {
       git("add", ".");
       git("commit", "-q", "-m", "three");
       linked = git("rev-parse", "HEAD");
+      git("reset", "-q", "--hard", unmerged);
+      // db/migrations itself a symlink to a directory the guard would never list.
+      git("rm", "-q", "-r", "db/migrations");
+      mkdirSync(path.join(dir, "elsewhere"));
+      writeFileSync(path.join(dir, "elsewhere/0001_a.sql"), "SELECT 1;\n");
+      writeFileSync(path.join(dir, "elsewhere/0002_drop.sql"), "-- contract\nDROP TABLE t;\n");
+      mkdirSync(path.join(dir, "db"), { recursive: true });
+      symlinkSync("../elsewhere", path.join(dir, "db/migrations"));
+      git("add", ".");
+      git("commit", "-q", "-m", "dir link");
+      dirLinked = git("rev-parse", "HEAD");
+      // No db directory at all.
+      git("rm", "-q", "-r", "db");
+      git("commit", "-q", "-m", "no db");
+      noDb = git("rev-parse", "HEAD");
       git("reset", "-q", "--hard", unmerged);
       git("update-ref", "refs/remotes/origin/feature", unmerged);
       git("tag", "v1", onMain);
@@ -547,6 +715,11 @@ describe("ref input and git guards", () => {
       expect(resolveSha("main", unmerged, dir)).toBe(onMain);
       expect(resolveSha("origin/main", unmerged, dir)).toBe(onMain);
       expect(resolveSha("refs/tags/origin/main", onMain, dir)).toBe(unmerged);
+    });
+
+    it("refuses a ref whose db/migrations is a symlink, or missing", () => {
+      expect(() => migrationNamesAt(dirLinked, dir)).toThrow("db/migrations is not a directory");
+      expect(() => migrationNamesAt(noDb, dir)).toThrow("db is missing");
     });
 
     it("refuses a ref where a migration-named entry is not a regular file", () => {

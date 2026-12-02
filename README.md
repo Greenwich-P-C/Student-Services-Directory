@@ -104,17 +104,21 @@ ledger logic live in `.github/scripts/ai-review.ts`, with tests in
 
 ## Deploy with Vercel
 
-Production deploys only through the **Deploy** workflow
+After cutover, production deploys only through the **Deploy** workflow
 ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)), which a
-repository writer dispatches by hand. Merging to `main` deploys nothing. The
+repository writer dispatches by hand, and merging to `main` deploys nothing. The
 workflow builds on Vercel without moving the production domain, migrates the
 database, then promotes the build.
 
-> [!NOTE]
-> **Cutover pending.** Until the owner completes the cutover steps in the pull
-> request that added this workflow, Vercel's Git integration still deploys every
-> merge to `main`, and the live build command still runs `db:migrate`. Remove
-> this note in the cutover change.
+> [!WARNING]
+> **Cutover pending: merging to `main` still deploys to production.** Vercel's
+> Git integration deploys every merge to `main`, `vercel.json` still enables
+> Git deployments for `main`, and the live build command still runs
+> `db:migrate`. Until the cutover, the runbook below describes the target
+> state, not the current one. Cutover changes three things, in the order set
+> out in issue #11: the owner disconnects Git from the Vercel project and
+> changes its build command, then a PR sets `git.deploymentEnabled` in
+> `vercel.json` to `false` for every branch and removes this warning.
 
 ### One-time setup
 
@@ -125,10 +129,10 @@ environment. Never point it at production data.
 | --- | --- |
 | GitHub environments `production` and `rehearsal` | Secrets `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `DATABASE_URL_UNPOOLED` and `EMAIL_HASH_KEY`. Use each environment's own values. |
 | GitHub environment `production` | Deployment branches limited to `main`, so only the workflow file on `main` can read the secrets. |
-| GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). **Required** on `rehearsal`: the workflow refuses to run without it, and refuses a domain served by a different Vercel project than `VERCEL_PROJECT_ID`. |
-| Vercel project, Settings, Git | Repository disconnected. `vercel.json` also turns Git deployments off for every branch. |
-| Vercel project, Build Command | `npm run db:apply-artwork && npm run build`. The workflow runs the migrations, so the build never does. |
-| Vercel project, Deployment Protection | Standard Protection on. It keeps the staged deployment's generated URL private until migration finishes. The workflow refuses to continue if an anonymous request to that URL succeeds. |
+| GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). **Required** on `rehearsal`. The workflow refuses a domain that is not a verified production domain of the `VERCEL_PROJECT_ID` project: unverified, redirecting, assigned to a Git branch, or served by another project. Use a custom domain for the rehearsal project too, because Standard Protection also covers `*.vercel.app` hostnames and would refuse the smoke test. |
+| Vercel project, Settings, Git | At cutover: repository disconnected. `vercel.json` then turns Git deployments off for every branch. |
+| Vercel project, Build Command | At cutover: `npm run db:apply-artwork && npm run build`. The workflow runs the migrations, so the build never does. |
+| Vercel project, Deployment Protection | Standard Protection (Vercel's `all_except_custom_domains`). It keeps the staged deployment's generated URL private until migration finishes and leaves the custom domain public. The workflow refuses to build under any other mode, including "All Deployments", which would also block the public site, and refuses to migrate if an anonymous request to the staged URL succeeds. |
 
 The `EMAIL_HASH_KEY` secret must equal the key the deployed app reads. Keep the
 same key wherever an environment reads the same database.
@@ -149,8 +153,8 @@ Set these in the Vercel project's environment settings.
 ### Deploy to production
 
 1. Merge the PR into protected `main` once it is up to date, its review
-   conversations are resolved, and the required checks pass. The merge deploys
-   nothing.
+   conversations are resolved, and the required checks pass. After cutover the
+   merge deploys nothing.
 2. Open **Actions**, **Deploy**, **Run workflow** on `main`. Leave `ref` empty to
    deploy the `main` commit the run was dispatched at, or give a branch, tag or
    SHA. Leave `allow_unmerged` off and `environment` on `production`.
@@ -162,7 +166,7 @@ Set these in the Vercel project's environment settings.
    | 1. On `main` | The SHA is not reachable from `origin/main`. |
    | 2. CI green | The newest `ci.yml` push run on `main` for that exact SHA, at its latest attempt, is not completed and successful. A pending run fails with "CI still running", and no run fails with "no CI result". A green PR run never counts. |
    | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`. Use Instant Rollback for that revision. |
-   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or a migration-named entry is not a regular file (a symlink, say). Or the domain is not assigned to the configured Vercel project, or Deployment Protection does not cover generated URLs. |
+   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or `db` or `db/migrations` is not a real directory, or a migration-named entry is not a regular file (a symlink, say). Or the domain is not a verified production domain of the configured Vercel project, or Deployment Protection is not Standard Protection. |
 
    `allow_unmerged` skips guards 1 and 2, and the summary opens with a warning.
    Guards 3 and 4 always apply, and the override still runs the ref's

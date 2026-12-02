@@ -227,14 +227,39 @@ export type Deployment = {
   gitSha: string | null;
 };
 
-/** Whether the Vercel project turns on Deployment Protection (Standard Protection). */
+/**
+ * Whether the project's Deployment Protection suits this workflow: it covers a
+ * production deployment's generated URL (so the staged build is private), but
+ * not the production custom domain (so the public smoke test can pass).
+ * `preview` leaves the staged URL public; `all` also blocks the public site.
+ */
 export function parseProtection(project: unknown): boolean {
   const sso = ((project ?? {}) as Record<string, unknown>).ssoProtection;
   if (typeof sso !== "object" || sso === null) return false;
-  // Modes that cover a production deployment's generated URL. `preview` does not.
-  const covering = ["all", "all_except_custom_domains", "prod_deployment_urls_and_all_previews"];
+  const suitable = ["all_except_custom_domains", "prod_deployment_urls_and_all_previews"];
   const mode = (sso as Record<string, unknown>).deploymentType;
-  return typeof mode === "string" && covering.includes(mode);
+  return typeof mode === "string" && suitable.includes(mode);
+}
+
+/**
+ * The project-domain record proves the domain will receive this project's
+ * production traffic: same name and project, verified, not a redirect, and
+ * not tied to a Git branch (a branch domain is not the production alias).
+ */
+export function evaluateProjectDomain(record: unknown, domain: string, projectId: string): Verdict {
+  if (record === null || typeof record !== "object") {
+    return { ok: false, message: `${domain} is not a domain of the configured Vercel project. Check PRODUCTION_DOMAIN and VERCEL_PROJECT_ID.` };
+  }
+  const r = record as Record<string, unknown>;
+  const problems: string[] = [];
+  if (typeof r.name !== "string" || r.name.toLowerCase() !== domain.toLowerCase()) problems.push(`it names ${String(r.name)}`);
+  if (r.projectId !== projectId) problems.push(`it belongs to project ${String(r.projectId)}`);
+  if (r.verified !== true) problems.push("it is not verified");
+  if (typeof r.redirect === "string" && r.redirect !== "") problems.push(`it redirects to ${r.redirect}`);
+  if (typeof r.gitBranch === "string" && r.gitBranch !== "") problems.push(`it is assigned to branch ${r.gitBranch}`);
+  return problems.length
+    ? { ok: false, message: `${domain} is not a verified production domain of the configured project: ${problems.join("; ")}.` }
+    : { ok: true, message: `${domain} is a verified production domain of the configured project` };
 }
 
 /** The staged deployment is a production build of the project we mean to promote. */
@@ -367,6 +392,18 @@ function ensureCommit(sha: string, cwd: string): void {
 
 /** Regular files under db/migrations at a commit, by the same name rule as the migration runner. */
 export function migrationNamesAt(sha: string, cwd: string): string[] {
+  // Every component of the path must be a real directory. If `db` or
+  // `db/migrations` were a symlink, ls-tree would list nothing while the
+  // runner followed the link and applied files this guard never saw.
+  const parts = MIGRATIONS_PATH.split("/");
+  for (let i = 1; i <= parts.length; i++) {
+    const component = parts.slice(0, i).join("/");
+    const entry = git(["ls-tree", "-z", sha, "--", component], cwd).split("\0")[0] ?? "";
+    const [mode, type] = entry.slice(0, Math.max(entry.indexOf("\t"), 0)).split(" ");
+    if (type !== "tree" || mode !== "040000") {
+      throw new Error(`${component} is ${entry ? `not a directory (mode ${mode})` : "missing"} at ${sha}. Refusing to deploy a ref the guards cannot read in full.`);
+    }
+  }
   // -z keeps non-ASCII names unquoted, so the guard sees the names the runner reads.
   const out = git(["ls-tree", "-z", sha, `${MIGRATIONS_PATH}/`], cwd);
   const names: string[] = [];
@@ -709,14 +746,16 @@ const commands: Record<string, Command> = {
     }
     // Positive binding, even when nothing serves the domain yet: a mistyped
     // domain must not get as far as a build, a migration and a promote.
-    const assigned = await vercelGetOrNull(`/v9/projects/${encodeURIComponent(projectId)}/domains/${encodeURIComponent(state.domain ?? "")}`, cfg);
-    if (assigned === null) {
-      throw new Error(`${state.domain} is not a domain of the configured Vercel project. Check PRODUCTION_DOMAIN and VERCEL_PROJECT_ID.`);
-    }
-    // Protection must cover generated URLs before anything is staged, so a
+    const host = state.domain ?? domain();
+    const assigned = await vercelGetOrNull(`/v9/projects/${encodeURIComponent(projectId)}/domains/${encodeURIComponent(host)}`, cfg);
+    const binding = evaluateProjectDomain(assigned, host, projectId);
+    if (!binding.ok) throw new Error(binding.message);
+    // Protection must suit the workflow before anything is staged, so a
     // staged build never sits public while a later check fails.
     if (!parseProtection(await vercelGet(`/v9/projects/${encodeURIComponent(projectId)}`, cfg))) {
-      throw new Error("Deployment Protection does not cover generated deployment URLs on the Vercel project. Turn on Standard Protection before deploying.");
+      throw new Error(
+        "Deployment Protection must be Standard Protection: on for generated deployment URLs, off for the production domain. Change it on the Vercel project before deploying.",
+      );
     }
 
     let servingMigrations: string[] | null = null;
@@ -771,8 +810,8 @@ const commands: Record<string, Command> = {
     const cfg = vercelConfig(true);
     const project = await vercelGet(`/v9/projects/${encodeURIComponent(cfg.projectId ?? "")}`, cfg);
     if (!parseProtection(project)) {
-      saveState({ stagedAnonymous: "Deployment Protection is off for the project" });
-      throw new Error("Deployment Protection is not enabled on the Vercel project. Turn on Standard Protection before deploying.");
+      saveState({ stagedAnonymous: "Deployment Protection is not Standard Protection" });
+      throw new Error("Deployment Protection changed during the run and is no longer Standard Protection. Not migrating.");
     }
     const outcomes: string[] = [];
     let allRefused = true;
