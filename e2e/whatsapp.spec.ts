@@ -159,6 +159,24 @@ test("an admin signed in with WhatsApp opens the admin console", async ({ page, 
   await expect(row.getByText("You", { exact: true })).toBeVisible();
   await capture(page, testInfo, "wa-admin-console", "Admins page, opened by an admin signed in with WhatsApp");
 
+  await page.setViewportSize({ width: 638, height: 820 });
+  await page.goto("/");
+  const header = page.getByRole("banner");
+  const account = header.getByRole("navigation", { name: "Account" });
+  const admin = account.getByRole("link", { name: "Admin", exact: true });
+  const signOut = account.getByRole("button", { name: "Sign out", exact: true });
+  const provider = account.getByRole("link", { name: "List an activity", exact: true });
+  await expect(provider).toBeVisible();
+  const [adminBox, signOutBox, providerBox] = await Promise.all([
+    admin.boundingBox(), signOut.boundingBox(), provider.boundingBox(),
+  ]);
+  expect(adminBox).not.toBeNull();
+  expect(signOutBox?.y).toBe(adminBox?.y);
+  expect(providerBox?.y).toBe(adminBox?.y);
+  await expect(account.getByText("Signed in with WhatsApp")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(638);
+  await capture(page, testInfo, "wa-admin-masthead-638", "Signed-in directory header at 638 pixels", { fullPage: false });
+
   // Provider pages still need an email sign-in.
   await page.goto("/business");
   await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fbusiness&use=email$/);

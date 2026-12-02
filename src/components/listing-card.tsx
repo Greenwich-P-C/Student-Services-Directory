@@ -115,6 +115,9 @@ function formatListingName(name: string) {
   return name.split(/([/.])/).flatMap((part, i) => (part === "/" || part === "." ? [part, <wbr key={i} />] : [part]));
 }
 
+const CAMP_DATE_PREVIEW_LIMIT = 3;
+const CAMP_NOTE_PREVIEW_LIMIT = 2;
+
 export function ListingCard({
   listing,
   filters,
@@ -153,12 +156,12 @@ export function ListingCard({
     : listing.sampleArtwork?.tile && listing.sampleArtwork?.banner
       ? `/listing-artwork/tiles/${listing.sampleArtwork.banner}.webp?v=${v}`
       : null;
-  const splitArtwork = Boolean(!detailed && singleton && listing.featured && tileSrc);
+  const splitLayout = !detailed && singleton;
   const bannerSizes = detailed
     ? "(max-width: 780px) calc(100vw - 32px), 748px"
-    : splitArtwork
-      ? "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) 46vw, 440px"
-      : "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) calc(50vw - 32px), (max-width: 1359px) 495px, 360px";
+    : splitLayout
+      ? "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) 36vw, 380px"
+      : "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) calc(50vw - 32px), 495px";
   const eagerBanner = priority || detailed;
   const detailHref = back && back !== "/" ? `/listings/${listing.id}?from=${encodeURIComponent(back)}` : `/listings/${listing.id}`;
   const sessions = listing.sessions
@@ -169,6 +172,11 @@ export function ListingCard({
     }))
     .filter(({ session, when, location }) => when || location || session.period || session.transport !== "none");
   const camp = upcomingCampDates(listing.campSchedule, today, { weekdays: filters.period === "holidays" });
+  const campLabels = detailed ? camp?.labels : camp?.labels.slice(0, CAMP_DATE_PREVIEW_LIMIT);
+  const campNotes = detailed ? camp?.notes : camp?.notes.slice(0, CAMP_NOTE_PREVIEW_LIMIT);
+  const hasMoreCampInfo = !detailed && camp && (
+    camp.labels.length > CAMP_DATE_PREVIEW_LIMIT || camp.notes.length > CAMP_NOTE_PREVIEW_LIMIT
+  );
   const registration = listing.registration;
   const status = registration ? registrationStatus(registration, today) : null;
   const phoneHref = listing.contactPhone ? `tel:${listing.contactPhone.replace(/[^\d+]/g, "")}` : null;
@@ -193,14 +201,14 @@ export function ListingCard({
   return (
     <article
       id={`listing-${listing.id}`}
-      className={`card${listing.featured ? " card-paid" : ""}${detailed ? " card-detail" : " card-browse"}${splitArtwork ? " card-split" : ""}`}
+      className={`card${listing.featured ? " card-paid" : ""}${detailed ? " card-detail" : " card-browse"}${splitLayout ? " card-split" : ""}`}
       aria-labelledby={nameId}
       data-testid="listing-card"
     >
       {bannerSrc && (
         <div className="banner-wrap">
           <picture>
-            {splitArtwork && tileSrc && (
+            {splitLayout && tileSrc && (
               <source
                 media="(min-width: 768px)"
                 srcSet={tileSrc}
@@ -224,7 +232,7 @@ export function ListingCard({
           </picture>
         </div>
       )}
-      {!bannerSrc && splitArtwork && tileSrc && (
+      {!bannerSrc && splitLayout && tileSrc && (
         <div className="banner-wrap banner-wrap-tile-only">
           <picture>
             <img
@@ -243,7 +251,7 @@ export function ListingCard({
       )}
       {!bannerSrc && !detailed && (
         <div
-          className={`listing-poster${splitArtwork && tileSrc ? " listing-poster-mobile-only" : ""}`}
+          className={`listing-poster${splitLayout && tileSrc ? " listing-poster-mobile-only" : ""}`}
           aria-hidden="true"
         >
           <ListingLogo listing={listing} />
@@ -308,10 +316,17 @@ export function ListingCard({
         {camp && (
           <div className="camp-dates" aria-label="Upcoming camp dates" role="group">
             <div className="camp-date-label"><DirectoryIcon name="calendar" /> Camp dates</div>
-            <ul>
-              {camp.labels.map((label) => <li key={label}>{label}</li>)}
-            </ul>
-            {camp.notes.map((note) => <span key={note}>{note}</span>)}
+            {campLabels?.length ? (
+              <ul>
+                {campLabels.map((label) => <li key={label}>{label}</li>)}
+              </ul>
+            ) : null}
+            {campNotes?.map((note) => <span key={note}>{note}</span>)}
+            {hasMoreCampInfo && (
+              <Link href={detailHref} prefetch={false}>
+                See all camp dates<span className="sr-only"> for {listing.name}</span>
+              </Link>
+            )}
           </div>
         )}
 
