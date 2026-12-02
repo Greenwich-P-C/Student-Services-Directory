@@ -51,6 +51,9 @@ the owners merge or close these.
   versions included.
 - Every other minor and patch update lands in one `minor-and-patch` PR.
 - Every other major update gets its own PR.
+- The Vercel CLI that the Deploy workflow runs, pinned in
+  `scripts/deploy/vercel-cli`, gets one `vercel-cli` PR for any update. After
+  merging it, run a rehearsal dispatch before the next production deploy.
 
 Dependabot never merges. Its PRs run the same required checks as any other PR,
 so read the results before merging.
