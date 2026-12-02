@@ -145,8 +145,8 @@ async function main() {
   const fans = E2E_PHONES.fans.map((p) => hashPhone(p));
   await db.query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [fans]);
   await db.query(
-    `INSERT INTO likes (listing_id, phone_hash, created_at)
-     SELECT l.id, f.phone_hash, $1 FROM listings l JOIN listing_revisions r ON r.id = l.live_revision_id,
+    `INSERT INTO likes (listing_id, phone_hash, email_hash, created_at)
+     SELECT l.id, f.phone_hash, f.phone_hash, $1 FROM listings l JOIN listing_revisions r ON r.id = l.live_revision_id,
        unnest($2::bytea[]) AS f(phone_hash)
       WHERE r.name = 'Thursday Bus Club'`,
     [now, fans],

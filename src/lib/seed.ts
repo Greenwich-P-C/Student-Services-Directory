@@ -423,7 +423,8 @@ export async function seedSynthetic(db: pg.Pool, now: Date = new Date()): Promis
     ["Keyboard Lessons (learnmusicatschool.com.au)", parent4],
   ];
   for (const [name, phone] of likes) {
-    await db.query("INSERT INTO likes (listing_id, phone_hash, created_at) VALUES ($1, $2, $3)", [
+    // email_hash carries the phone hash too, for the original key (see 0013).
+    await db.query("INSERT INTO likes (listing_id, phone_hash, email_hash, created_at) VALUES ($1, $2, $2, $3)", [
       listings[name],
       hashPhone(phone),
       now,

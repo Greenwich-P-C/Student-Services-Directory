@@ -534,7 +534,12 @@ describe("migration 0013", () => {
       const listingId = rows[0]!.id;
       const phoneHash = hashPhone("+61491570006");
       await client.query("INSERT INTO allowlist_phones (phone_hash) VALUES ($1)", [phoneHash]);
-      await client.query("INSERT INTO likes (listing_id, phone_hash, created_at) VALUES ($1, $2, now())", [listingId, phoneHash]);
+      // The new build's like, as src/lib/likes.ts writes it.
+      await client.query("INSERT INTO likes (listing_id, phone_hash, email_hash, created_at) VALUES ($1, $2, $2, now())", [listingId, phoneHash]);
+      // 0013 only adds: the original key and its column are still there.
+      expect((await client.query(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'likes_pkey'`,
+      )).rows).toEqual([{ def: "PRIMARY KEY (listing_id, email_hash)" }]);
       const oldEmail = hashEmail("p@example.test");
       const oldCount = await client.query(
         `SELECT (SELECT count(*)::int FROM likes k
@@ -560,6 +565,26 @@ describe("migration 0013", () => {
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
       // The new build's like survives the old build's queries.
       expect((await client.query("SELECT count(*)::int AS n FROM likes")).rows[0].n).toBe(1);
+
+      // An old admin page can still add an email during the cutover. The old
+      // build's like for it then succeeds with no phone hash, and the new
+      // build's count (joined on phone_hash) never includes it.
+      await client.query("INSERT INTO allowlist_emails (email_hash) VALUES ($1)", [oldEmail]);
+      const lateLike = await client.query(
+        `INSERT INTO likes (listing_id, email_hash, created_at)
+         SELECT $1, $2, $3
+          WHERE EXISTS (SELECT 1 FROM allowlist_emails WHERE email_hash = $2)
+         ON CONFLICT DO NOTHING`,
+        [listingId, oldEmail, new Date()],
+      );
+      expect(lateLike.rowCount).toBe(1);
+      const newCount = await client.query(
+        `SELECT count(*)::int AS n FROM likes k JOIN allowlist_phones a ON a.phone_hash = k.phone_hash WHERE k.listing_id = $1`,
+        [listingId],
+      );
+      expect(newCount.rows).toEqual([{ n: 1 }]);
+      await client.query("DELETE FROM likes WHERE phone_hash IS NULL");
+      await client.query("TRUNCATE allowlist_emails");
       expect((await client.query("SELECT email_hash, phone_hash FROM auth_sessions")).rows).toEqual([
         { email_hash: hashEmail("owner@example.test"), phone_hash: null },
       ]);

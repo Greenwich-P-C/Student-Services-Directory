@@ -13,12 +13,16 @@
 -- The production build runs migrations before the new code serves, so the
 -- previous build keeps serving on this schema until promotion, and again
 -- after a failed build or an Instant Rollback. It still reads and writes
--- allowlist_emails and likes.email_hash, so this migration only expands: the
--- email list is kept but empty, and likes.email_hash stays an ordinary column,
--- now optional, beside the new phone_hash. The old build then shows zero
--- likes, and its like insert re-checks the empty email list, so it inserts
--- nothing and never errors. A later migration drops both once the cutover is
--- verified.
+-- allowlist_emails and likes.email_hash, so this migration only adds: no
+-- column, key or table is dropped or renamed. The email list is kept but
+-- empty, likes keeps its email_hash key, and likes.phone_hash is added beside
+-- it. The new build writes a like's phone hash into both columns, so the old
+-- key stays unique and never matches an email hash (phone hashes are keyed
+-- with a "phone:" prefix). The old build shows zero likes, and its like insert
+-- re-checks the email list, so it inserts nothing; if an old admin page adds
+-- an email during the cutover, the old build's like for it is stored without
+-- a phone hash, and this build never counts it. A later contract migration
+-- removes those leftovers once the cutover is verified.
 
 -- Take the locks in the order the old app's like queries open these tables
 -- (likes, then allowlist_emails), so a running old deployment can't deadlock
@@ -33,12 +37,10 @@ CREATE TABLE allowlist_phones (
 TRUNCATE allowlist_emails;
 
 TRUNCATE likes;
--- A like now belongs to a phone hash. email_hash stays, optional and unused by
--- this build, so the previous build's queries keep working (see above).
-ALTER TABLE likes DROP CONSTRAINT likes_pkey;
-ALTER TABLE likes ALTER COLUMN email_hash DROP NOT NULL;
-ALTER TABLE likes ADD COLUMN phone_hash bytea NOT NULL CHECK (octet_length(phone_hash) = 32);
-ALTER TABLE likes ADD PRIMARY KEY (listing_id, phone_hash);
+-- A like now belongs to a phone hash. The new build also writes it into
+-- email_hash, which keeps likes_pkey (listing_id, email_hash) valid (see above).
+ALTER TABLE likes ADD COLUMN phone_hash bytea CHECK (octet_length(phone_hash) = 32);
+CREATE UNIQUE INDEX likes_listing_phone_idx ON likes (listing_id, phone_hash);
 CREATE INDEX likes_phone_hash_idx ON likes (phone_hash);
 
 -- A session belongs to an email (business or admin) or a phone (parent).
