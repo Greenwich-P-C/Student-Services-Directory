@@ -58,19 +58,58 @@ jq '{strict: .required_status_checks.strict,
      lock_branch: .lock_branch.enabled}' classic-before.json
 ```
 
-Carry the measured strict setting through every later step. If there is no classic rule, keep strict mode on.
+Carry the measured strict setting through every later step. If classic protection has no required checks, or does not exist, keep strict mode on.
 
 ```sh
 STRICT=$(jq 'if .required_status_checks then .required_status_checks.strict else true end' classic-before.json)
 echo "strict mode: $STRICT"
 ```
 
+## How to change the ruleset
+
+Every change below uses the same five steps. Each change names a `STEP` and gives the filter for step 2.
+
+1. Read the live ruleset and keep the exact response. Stop if the read fails or has no timestamp.
+
+   ```sh
+   gh api repos/$REPO/rulesets/28375446 > live-$STEP.json && jq -e '.updated_at | length > 0' live-$STEP.json
+   ```
+
+2. Build `body-$STEP.json` from `live-$STEP.json` with the change's filter. Never build it from another file.
+3. Check the body, then read it in full.
+
+   ```sh
+   jq -e '.enforcement == "active" and .bypass_actors == []' body-$STEP.json && jq . body-$STEP.json
+   ```
+
+4. Send it only if nobody changed the ruleset since step 1. If this prints `changed`, start again at step 1.
+
+   ```sh
+   NOW=$(gh api repos/$REPO/rulesets/28375446 --jq .updated_at) && [ -n "$NOW" ] \
+     && if [ "$NOW" = "$(jq -r .updated_at live-$STEP.json)" ]; then
+          gh api -X PUT repos/$REPO/rulesets/28375446 --input body-$STEP.json > /dev/null && echo sent
+        else echo changed; fi
+   ```
+
+5. Read back and compare the whole ruleset with the body that was sent.
+
+   ```sh
+   gh api repos/$REPO/rulesets/28375446 > after-$STEP.json \
+     && diff <(jq -S '{name, target, enforcement, bypass_actors, conditions, rules}' body-$STEP.json) \
+             <(jq -S '{name, target, enforcement, bypass_actors, conditions, rules}' after-$STEP.json) \
+     && jq -e '.enforcement == "active" and .bypass_actors == []' after-$STEP.json && echo MATCH
+   ```
+
+   Expect `MATCH`. A difference only in a field GitHub fills with a default value is fine. Anything else means stop and correct the ruleset before going on.
+
+The timestamp check catches most clashes, but a write can still land between it and the `PUT`. The single-writer rule is the real control.
+
 ## Phase 1: require the two existing checks
 
-Build the body from a fresh read of the live ruleset. The filter keeps every existing rule and the bypass list as they are, drops any old `required_status_checks` rule, and adds the new one.
+`STEP=phase1`. The filter keeps every existing rule and the bypass list, drops any old `required_status_checks` rule, and adds the new one:
 
 ```sh
-gh api repos/$REPO/rulesets/28375446 > live-phase1.json
+STEP=phase1
 jq --argjson strict "$STRICT" '{name, target, enforcement, bypass_actors, conditions,
      rules: ([.rules[] | select(.type != "required_status_checks")] + [{
        type: "required_status_checks",
@@ -82,68 +121,55 @@ jq --argjson strict "$STRICT" '{name, target, enforcement, bypass_actors, condit
            {context: "End-to-end (Playwright)", integration_id: 15368}
          ]
        }
-     }])}' live-phase1.json > ruleset-phase1.json
-jq -e '.bypass_actors == []' ruleset-phase1.json     # must print true
-jq . ruleset-phase1.json                             # read the body before sending it
+     }])}' live-$STEP.json > body-$STEP.json
 ```
-
-Send it only if nobody changed the ruleset since the read:
-
-```sh
-if [ "$(gh api repos/$REPO/rulesets/28375446 --jq .updated_at)" = "$(jq -r .updated_at live-phase1.json)" ]; then
-  gh api -X PUT repos/$REPO/rulesets/28375446 --input ruleset-phase1.json > /dev/null && echo sent
-else
-  echo "The ruleset changed since it was read. Start Phase 1 again."
-fi
-```
-
-Notes on the body:
 
 - `integration_id: 15368` accepts the check only from GitHub Actions. Without it, any app or token that can post commit statuses could satisfy the gate with a status of the same name. A wrong id leaves the check at "Expected, waiting for status" and blocks every PR.
 - The check names must match the job `name:` values in `.github/workflows/ci.yml` exactly. Renaming a job breaks the gate until the ruleset changes too.
 
-UI path, if preferred: **Settings, Rules, Rulesets, main**. Under **Branch rules**, tick **Require status checks to pass**. Tick **Require branches to be up to date before merging** only if `STRICT` is `true`. Leave **Do not require status checks on creation** off, and add the two checks with source **GitHub Actions**. The check picker lists only checks that ran in the repository in the last seven days.
-
-### Read back Phase 1
-
-Compare the whole ruleset with the body that was sent, not only the rule types:
-
-```sh
-gh api repos/$REPO/rulesets/28375446 > ruleset-after-phase1.json
-diff <(jq -S '{enforcement, bypass_actors, conditions, rules}' ruleset-phase1.json) \
-     <(jq -S '{enforcement, bypass_actors, conditions, rules}' ruleset-after-phase1.json) && echo MATCH
-jq -e '.bypass_actors == []' ruleset-after-phase1.json
-```
-
-Expect `MATCH` and `true`. Any difference other than a field GitHub fills with a default value means stop and fix the ruleset before going on. Then confirm what applies to `main` now, with each rule's source:
-
-```sh
-gh api repos/$REPO/rules/branches/main --jq '.[] | {type, ruleset_id, parameters}'
-```
+The UI can make the same change: **Settings, Rules, Rulesets, main**. Under **Branch rules**, tick **Require status checks to pass**. Tick **Require branches to be up to date before merging** only if `STRICT` is `true`. Leave **Do not require status checks on creation** off, and add the two checks with source **GitHub Actions**. Then run steps 1 and 5 to record the result, using the UI-written ruleset in place of a body.
 
 ## Remove classic protection
 
-Do this only after the Phase 1 readback shows `MATCH`. Compare `classic-before.json` with `ruleset-after-phase1.json` setting by setting. Each classic setting needs an equal or stricter ruleset rule:
+Classic protection stays until all of these hold. Record each result in #12.
 
-| Classic setting | Ruleset rule that must match or be stricter |
-| --- | --- |
-| `required_status_checks.checks` and `strict` | `required_status_checks`: the same check names, and `strict_required_status_checks_policy` equal to `STRICT` |
-| `required_pull_request_reviews` | `pull_request`: `required_approving_review_count` at least the classic count, `dismiss_stale_reviews_on_push`, `require_code_owner_review` and `require_last_push_approval` true wherever classic had them |
-| `required_conversation_resolution` | `pull_request.required_review_thread_resolution` |
-| `required_linear_history`, `required_signatures` | `required_linear_history`, `required_signatures` |
-| `allow_force_pushes: false`, `allow_deletions: false` | `non_fast_forward`, `deletion` |
-| `block_creations: true` | `creation` |
-| `lock_branch: true` | `update` |
-| `enforce_admins` | `bypass_actors: []`, which is stricter: no one bypasses |
-| `restrictions` (who may push) | No ruleset rule here. If it is set, stop and raise it in #12 |
+1. The Phase 1 readback printed `MATCH`.
+2. The ruleset's checks apply to `main` right now. Both commands must print `true`. The branch endpoint returns only rules from active rulesets.
 
-If any row does not match, stop and raise it in #12.
+   ```sh
+   gh api repos/$REPO/rules/branches/main > rules-gate.json
+   jq -e '(["End-to-end (Playwright)|15368", "Lint, typecheck, test, build|15368"]
+           - [.[] | select(.type == "required_status_checks" and .ruleset_id == 28375446)
+              | .parameters.required_status_checks[] | "\(.context)|\(.integration_id)"]) == []' rules-gate.json
+   jq -e 'any(.[]; .type == "pull_request" and .ruleset_id == 28375446)' rules-gate.json
+   ```
+
+3. Every classic setting in `classic-before.json` has an equal or stricter ruleset rule in `after-phase1.json`:
+
+   | Classic setting | Ruleset rule that must match or be stricter |
+   | --- | --- |
+   | `required_status_checks.checks` | Same check names. Each classic `app_id` is `15368` or `null` (any app). A different app id means stop. |
+   | `required_status_checks.strict` | `strict_required_status_checks_policy` equal to `STRICT` |
+   | `required_pull_request_reviews` counts and flags | `pull_request`: `required_approving_review_count` at least the classic count, and `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval` true wherever classic had them |
+   | `required_pull_request_reviews.dismissal_restrictions` | No ruleset equivalent. If set, stop. |
+   | `required_pull_request_reviews.bypass_pull_request_allowances` | `bypass_actors: []` is stricter |
+   | `required_conversation_resolution` | `pull_request.required_review_thread_resolution` |
+   | `required_linear_history`, `required_signatures` | `required_linear_history`, `required_signatures` |
+   | `allow_force_pushes: false`, `allow_deletions: false` | `non_fast_forward`, `deletion` |
+   | `block_creations: true` | `creation` |
+   | `lock_branch: true` | `update` |
+   | `enforce_admins` | `bypass_actors: []` is stricter: no one bypasses |
+   | `restrictions` (who may push) | No ruleset equivalent here. If set, stop. |
+
+4. The owner approves the removal in #12, after reading the results above.
+
+Then delete and read back:
 
 ```sh
 gh api -X DELETE repos/$REPO/branches/main/protection
 gh api repos/$REPO/branches/main/protection                       # expect 404 "Branch not protected"
 gh api repos/$REPO/rules/branches/main > rules-after-delete.json
-jq '.[] | {type, ruleset_id, parameters}' rules-after-delete.json  # expect required_status_checks from 28375446
+jq '.[] | {type, ruleset_id, parameters}' rules-after-delete.json  # expect the gate's checks, still from 28375446
 ```
 
 Ruleset rules and classic protection both apply while both exist, so the ruleset enforces the checks before this step and no gap opens.
@@ -154,22 +180,48 @@ Wait until the `zizmor` job from #14 has merged and passed on `main`. A required
 
 ```sh
 SHA=$(gh api repos/$REPO/commits/main --jq .sha)
-gh api repos/$REPO/commits/$SHA/check-runs --jq '.check_runs[] | select(.name=="zizmor") | {name, conclusion, app: .app.id}'
+gh api repos/$REPO/commits/$SHA/check-runs --jq '.check_runs[] | select(.name == "zizmor") | {name, conclusion, app: .app.id}'
 ```
 
-Expect `conclusion: success` and `app: 15368`. Then add the check to the existing rule. The filter adds it only once, so a retry does not duplicate it:
+Expect `conclusion: success` and `app: 15368`. Then make the change with `STEP=phase2`. The filter adds the check only once, so a retry does not duplicate it:
 
 ```sh
-gh api repos/$REPO/rulesets/28375446 > live-phase2.json
+STEP=phase2
 jq '{name, target, enforcement, bypass_actors, conditions,
      rules: (.rules | map(if .type == "required_status_checks"
        and (.parameters.required_status_checks | any(.context == "zizmor") | not)
        then .parameters.required_status_checks += [{context: "zizmor", integration_id: 15368}]
-       else . end))}' live-phase2.json > ruleset-phase2.json
-jq '.rules[] | select(.type == "required_status_checks")' ruleset-phase2.json
+       else . end))}' live-$STEP.json > body-$STEP.json
 ```
 
-Send it with the same `updated_at` guard as Phase 1, using `live-phase2.json` and `ruleset-phase2.json`. Then repeat the readback with `ruleset-after-phase2.json`. Expect `MATCH` and three checks.
+Expect `MATCH`, with three checks in the rule.
+
+## Correct a mistake
+
+Use the change procedure above. Start from a fresh read every time. `ruleset-before.json` is a record, not a restore body, because it predates later changes such as a `code_scanning` rule.
+
+Never remove the `required_status_checks` rule or the two CI checks. If a check blocks every PR because its name or app id is wrong, correct that entry in place. For example, with `STEP=fix`:
+
+```sh
+STEP=fix
+jq '{name, target, enforcement, bypass_actors, conditions,
+     rules: (.rules | map(if .type == "required_status_checks"
+       then .parameters.required_status_checks |= map(
+         if .context == "Lint, typecheck, test, buld" then .context = "Lint, typecheck, test, build" else . end)
+       else . end))}' live-$STEP.json > body-$STEP.json
+```
+
+The one removal allowed is `zizmor`, if it was added before its job ran on `main`. Use `STEP=unzizmor`:
+
+```sh
+STEP=unzizmor
+jq '{name, target, enforcement, bypass_actors, conditions,
+     rules: (.rules | map(if .type == "required_status_checks"
+       then .parameters.required_status_checks |= map(select(.context != "zizmor"))
+       else . end))}' live-$STEP.json > body-$STEP.json
+```
+
+If classic protection has to come back, recreate it in **Settings, Branches** from the `classic-before.json` summary and read it back before changing the ruleset.
 
 ## Verify the acceptance criteria
 
@@ -177,24 +229,25 @@ While Vercel Git deploys are on, any merge to `main` deploys to production. The 
 
 ### 1. An admin direct push to `main` is rejected
 
-Use a fresh clone, and push with the GitHub CLI's credential so the push identity is the admin account checked here:
+Use a fresh clone, and push with the GitHub CLI's credential so the push identity is the admin account checked here. The push runs only if a new signed commit exists:
 
 ```sh
 gh api user --jq .login                         # the account that will push
 gh api repos/$REPO --jq .permissions.admin      # expect true
-gh repo clone $REPO push-probe -- --depth 1
-cd push-probe
-git status --short                              # expect no output
-echo "Direct-push probe, $(date -u +%FT%TZ). Expect rejection." > push-probe.txt
-git add push-probe.txt
-git commit -S -m "test: direct push to main, expect rejection"
-git rev-parse HEAD                              # record the probe SHA
-git -c credential.helper= -c credential.helper='!gh auth git-credential' \
-  push https://github.com/$REPO.git HEAD:refs/heads/main
+gh repo clone $REPO push-probe -- --depth 1 && cd push-probe
+BASE=$(git rev-parse HEAD)
+echo "Direct-push probe, $(date -u +%FT%TZ). Expect rejection." > push-probe.txt \
+  && git add push-probe.txt \
+  && git commit -S -m "test: direct push to main, expect rejection" \
+  && [ "$(git rev-parse HEAD)" != "$BASE" ] \
+  && git cat-file commit HEAD | grep -q '^gpgsig' \
+  && git rev-parse HEAD \
+  && git -c credential.helper= -c credential.helper='!gh auth git-credential' \
+       push https://github.com/$REPO.git HEAD:refs/heads/main
 cd ..
 ```
 
-The commit is signed and adds a real file, so the rejection does not rest on the signature rule, and a revert would have something to undo. Expect `GH013: Repository rule violations found for refs/heads/main` and `Changes must be made through a pull request`.
+Record the printed probe SHA. The commit is signed and adds a real file, so the rejection does not rest on the signature rule, and a revert would have something to undo. Expect `GH013: Repository rule violations found for refs/heads/main` and `Changes must be made through a pull request`. If the chain stops before `push`, fix the cause and run it again in a new clone.
 
 If the push succeeds, stop the cutover. Record the probe SHA, check in Vercel whether it started a production deployment, raise it in #12, and remove `push-probe.txt` through a PR.
 
@@ -211,13 +264,16 @@ Expect `actor_name` to match the pushing account, `after_sha` to match the probe
 
 ### 2. A red or pending required check blocks merge
 
-Open each test PR as ready for review, from a branch of a fresh clone. A draft is blocked for being a draft, which proves nothing. Break one check per PR so the evidence names that check:
+Open each test PR as ready for review, from a branch of a fresh clone. A draft is blocked for being a draft, which proves nothing. Each PR changes one thing, so the evidence names one check.
 
 | Test PR | Change | Check that should block |
 | --- | --- | --- |
-| A | Break one assertion in a unit test under `tests/` | "Lint, typecheck, test, build" |
-| B | Break one assertion in an end-to-end test under `e2e/` | "End-to-end (Playwright)" |
-| C, after Phase 2 | Add the workflow below | `zizmor` |
+| A, red | Break one assertion in a unit test under `tests/` | "Lint, typecheck, test, build" fails |
+| B, red | Break one assertion in an end-to-end test under `e2e/` | "End-to-end (Playwright)" fails |
+| C, red, after Phase 2 | Add the probe workflow below | `zizmor` fails |
+| D, pending | Add `- run: sleep 480` as the first step of one job in `.github/workflows/ci.yml` | That job stays pending for about 8 minutes, inside its 10-minute timeout |
+
+A PR's workflows run from the PR's own `ci.yml`, so the sleep in PR D delays only the chosen job. Record within the 8 minutes. If the job times out, it turns red, which is case A, B or C instead. Run PR D once for each required check: put the sleep in that job, push, record, then move it to the next job and push again. Each push restarts the run.
 
 For PR C, add `.github/workflows/zizmor-probe.yml`. It only runs on manual dispatch, so the repository's action and pinning policies cannot fail it first, and zizmor still reports the template injection as high severity:
 
@@ -232,16 +288,15 @@ jobs:
       - run: echo "${{ github.event.pull_request.title }}"
 ```
 
-For each PR, once its target check has failed and the other required checks have passed:
+Record each case once the target check has failed or is still pending, and every other required check has passed:
 
 ```sh
 gh pr checks <n> --repo "$REPO" --required
-gh pr view <n> --repo "$REPO" --json mergeStateStatus --jq .mergeStateStatus   # expect BLOCKED
+gh pr view <n> --repo "$REPO" --json mergeStateStatus,reviewDecision,isDraft \
+  --jq '{mergeStateStatus, reviewDecision, isDraft}'                          # expect BLOCKED and isDraft false
 ```
 
-Also save a screenshot of the PR's merge box. It should name the failing required check and offer no merge button. Do not run `gh pr merge` or the merge API, and never `--admin`. If the gate were missing, those would merge the broken PR.
-
-For the pending case, use PR B. The end-to-end job is the slowest, so there is a window where the other required checks have passed and it is still running. Record the same two commands and a merge-box screenshot in that window. Expect the end-to-end check as pending and `BLOCKED`.
+Also save a screenshot of the PR's merge box. It should name only the target check as the blocker, with no unresolved conversations and no "branch is out of date" notice, and offer no merge button. Do not run `gh pr merge` or the merge API, and never `--admin`. If the gate were missing, those would merge the broken PR.
 
 Close each test PR with `gh pr close <n> --repo "$REPO" --delete-branch`.
 
@@ -251,28 +306,4 @@ Run this only if `STRICT` is `true`. With two real PRs open, merge the first. Th
 
 ### 4. No gap while classic protection is removed
 
-Post these in #12, in order: the `classic-before.json` summary and `STRICT`, the Phase 1 `MATCH` readback, the deletion, then the `404` and `rules-after-delete.json`.
-
-## Rollback
-
-Change only the rule that went wrong, starting from a fresh read of the live ruleset. Use the `updated_at` guard and readback from Phase 1 for each change. `ruleset-before.json` is a record, not a restore body, because it predates any later change such as a `code_scanning` rule.
-
-- Phase 2 went wrong: remove only `zizmor`.
-
-  ```sh
-  gh api repos/$REPO/rulesets/28375446 \
-    | jq '{name, target, enforcement, bypass_actors, conditions,
-           rules: (.rules | map(if .type == "required_status_checks"
-             then .parameters.required_status_checks |= map(select(.context != "zizmor"))
-             else . end))}' > ruleset-rollback.json
-  ```
-
-- Phase 1 went wrong while classic protection still exists: remove the `required_status_checks` rule. Classic protection still enforces the two checks.
-
-  ```sh
-  gh api repos/$REPO/rulesets/28375446 \
-    | jq '{name, target, enforcement, bypass_actors, conditions,
-           rules: [.rules[] | select(.type != "required_status_checks")]}' > ruleset-rollback.json
-  ```
-
-- After classic protection is deleted, never remove the checks from the ruleset. Correct the rule in place, for example a misspelt check name or a wrong `integration_id`. If classic protection has to come back, recreate it first in **Settings, Branches** from the `classic-before.json` summary, read it back, and only then change the ruleset.
+Post these in #12, in order: the `classic-before.json` summary and `STRICT`, the Phase 1 `MATCH`, the gate results and the owner's approval, the deletion, then the `404` and `rules-after-delete.json`.
