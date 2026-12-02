@@ -38,6 +38,29 @@ The test suite uses `TEST_DATABASE_URL` when supplied and creates temporary
 test databases. Use an isolated local database server. GitHub Actions uses
 temporary Postgres services and standard hosted runners.
 
+## Dependency updates
+
+Dependabot checks npm and GitHub Actions every Monday at 06:00 Sydney time. See
+[.github/dependabot.yml](.github/dependabot.yml). Each ecosystem keeps at most 5
+update PRs open at once. A grouped PR counts as one, and Dependabot opens more as
+the owners merge or close these.
+
+- `next` and `eslint-config-next` move together in one `nextjs` PR, major
+  versions included.
+- Every other minor and patch update lands in one `minor-and-patch` PR.
+- Every other major update gets its own PR.
+
+Dependabot never merges. Its PRs run the same required checks as any other PR,
+so read the results before merging.
+
+Dependabot never changes the Node version in `.nvmrc`. Change it by hand,
+together with `engines` in `package.json`. Check a major `@types/node` PR
+against that Node version, because a passing typecheck does not prove the
+runtime has those APIs. Playwright's browser installs from the
+`@playwright/test` version in `package-lock.json`, so a version bump needs no
+separate image or digest change. The `postgres` image tags in
+`.github/workflows/ci.yml` are outside Dependabot's scope. Update them by hand.
+
 ## Deploy with Vercel
 
 Connect a Vercel project to this repository with `main` as the production
