@@ -246,8 +246,8 @@ Set these in the Vercel project's environment settings.
    confirm it arrives and signs you in. A passing deploy does not show that
    email delivery works. If the request fails, the Vercel function logs show
    Resend's status and message on an `[email] Resend failed` line.
-5. Sign in with WhatsApp from a phone number on the parent list and like a
-   listing. Then sign out.
+10. Sign in with WhatsApp from a phone number on the parent list and like a
+    listing. Then sign out.
 
 **Concurrency.** Runs share the group `deploy-production` (or `deploy-rehearsal`)
 and a running deploy is never cancelled. GitHub keeps one pending run per group,
