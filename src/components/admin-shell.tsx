@@ -1,6 +1,8 @@
 import Link from "next/link";
+import "@/app/(dynamic)/admin/admin.css";
+import { AdminNav, type AdminTab } from "@/components/admin-nav";
 
-const TABS = [
+const TABS: AdminTab[] = [
   { href: "/admin", label: "Approvals" },
   { href: "/admin/listings", label: "Listings & payments" },
   { href: "/admin/calendar", label: "Calendar" },
@@ -13,53 +15,83 @@ export function AdminShell({
   current,
   isAdmin,
   title,
+  lede,
+  pendingCount,
+  headerActions,
   flash,
   children,
 }: {
   current: string;
   isAdmin: boolean;
   title: string;
+  lede?: React.ReactNode;
+  pendingCount?: number;
+  headerActions?: React.ReactNode;
   flash?: { ok?: string; error?: string };
   children: React.ReactNode;
 }) {
   if (!isAdmin) {
     return (
       <div className="page page-narrow">
-        <h1>Admins only</h1>
-        <p className="lede">This part of the directory is for P&amp;C admins. Your email isn&rsquo;t on the admin list.</p>
-        <p>
-          <Link href="/">Back to the directory</Link>
-        </p>
+        <div className="admin-denied box">
+          <span className="admin-denied-badge" aria-hidden="true">
+            P&amp;C Admin
+          </span>
+          <h1>Admins only</h1>
+          <p className="lede">
+            This part of the directory is for Greenwich Public School P&amp;C admins. Your signed-in email isn&rsquo;t
+            on the admin list.
+          </p>
+          <div className="actions-row">
+            <Link className="btn" href="/">
+              Back to the directory
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
+
   return (
-    <div className="page">
-      <p className="kicker muted">P&amp;C admin</p>
-      <h1>{title}</h1>
-      <nav aria-label="Admin sections">
-        <ul className="tabs">
-          {TABS.map((t) => (
-            <li key={t.href}>
-              <Link href={t.href} aria-current={t.href === current ? "page" : undefined}>
-                {t.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      {flash?.ok && (
-        <p className="flash flash-ok" role="status">
-          {flash.ok}
-        </p>
-      )}
-      {flash?.error && (
-        <p className="flash flash-error" role="alert">
-          {flash.error}
-        </p>
-      )}
-      {children}
-    </div>
+    <>
+      <div className="admin-toolbar">
+        <div className="admin-toolbar-inner">
+          <div className="admin-toolbar-top">
+            <span className="admin-brand-pill">
+              <span className="admin-brand-dot" aria-hidden="true" />
+              P&amp;C Admin Console
+            </span>
+            <Link className="admin-back-public" href="/" prefetch={false}>
+              View directory <span aria-hidden="true">↗</span>
+            </Link>
+          </div>
+          <AdminNav tabs={TABS} current={current} pendingCount={pendingCount} />
+        </div>
+      </div>
+
+      <div className="page admin-page">
+        <header className="admin-page-head">
+          <div className="admin-page-head-text">
+            <h1>{title}</h1>
+            {lede && <p className="lede">{lede}</p>}
+          </div>
+          {headerActions && <div className="admin-page-head-actions">{headerActions}</div>}
+        </header>
+
+        {flash?.ok && (
+          <p className="flash flash-ok" role="status">
+            {flash.ok}
+          </p>
+        )}
+        {flash?.error && (
+          <p className="flash flash-error" role="alert">
+            {flash.error}
+          </p>
+        )}
+
+        {children}
+      </div>
+    </>
   );
 }
 

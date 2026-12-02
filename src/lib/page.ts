@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getViewer, type Viewer } from "@/lib/auth/viewer";
@@ -28,7 +29,21 @@ export async function requireSignedIn(next: string) {
  * `viewer.isAdmin === false` and the page shows "Admins only".
  */
 export async function requireAdminPage(next: string) {
-  return requireSignedIn(next);
+  const ctx = await requireSignedIn(next);
+  let pendingCount = 0;
+  if (ctx.viewer.isAdmin) {
+    const { rows } = await ctx.db.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM listing_revisions WHERE status = 'pending'",
+    );
+    pendingCount = rows[0]?.count ?? 0;
+  }
+  return { ...ctx, pendingCount };
+}
+
+/** Server-side metadata for admin routes: non-admins always get "Admins only". */
+export async function adminPageMetadata(title: string): Promise<Metadata> {
+  const { viewer } = await requestContext();
+  return { title: viewer?.isAdmin ? title : "Admins only" };
 }
 
 /** For admin server actions: refuse anyone not on the admin list. */

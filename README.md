@@ -6,6 +6,8 @@ or verify providers.
 
 The source is available to read on GitHub. See [LICENSE](LICENSE) for the
 copyright terms and [SECURITY.md](SECURITY.md) for private vulnerability reports.
+The owner's product decisions are in [docs/brief.md](docs/brief.md), and the
+rules for working on the code are in [AGENTS.md](AGENTS.md).
 
 ## Run locally
 
