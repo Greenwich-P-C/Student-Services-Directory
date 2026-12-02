@@ -5,7 +5,7 @@ import { withTransaction, type Queryable } from "@/lib/db/pool";
 import { emailHashKey } from "@/lib/email-hash";
 import { AppError, pgCode } from "@/lib/errors";
 import { hashPhone, normalizePhone } from "@/lib/phone";
-import { createPhoneSession, hashSecret, newSecret } from "./tokens";
+import { createPhoneSession, hashSecret, newSecret, sessionIdentity } from "./tokens";
 
 /*
  * Parents sign in by sending us a WhatsApp message (owner decision,
@@ -24,15 +24,18 @@ export const WHATSAPP_CODE_TTL_MS = 10 * 60 * 1000;
 /**
  * At most this many codes waiting for their message per caller (IP address).
  * Finished sign-ins don't count, so a room of parents on one school Wi-Fi can
- * keep signing in. The site-wide cap counts every row created in the window,
- * matched ones included, so one sender who sends thousands of real WhatsApp
- * messages could still fill it. A bot check such as Turnstile is the next step
- * if that ever happens.
+ * keep signing in. The site-wide cap counts rows still stored that were
+ * created in the window, matched-but-uncollected ones included; a collected
+ * sign-in deletes its row and stops counting. One sender who sends thousands
+ * of real WhatsApp messages without collecting could still fill it. A bot
+ * check such as Turnstile is the next step if that ever happens.
  */
 export const WHATSAPP_CALLER_LIMIT = 30;
-/** Refuse new codes when this many were started in the last window: a cap on what a flood can store. */
+/** Refuse new codes while this many rows from the last window are stored: a cap on what a flood can store. */
 export const WHATSAPP_START_LIMIT = 5000;
 export const WHATSAPP_PENDING_COOKIE = "ssd_wa_pending";
+/** Allowed difference between Meta's clock and ours when checking a message was sent after its code. */
+export const WHATSAPP_CLOCK_SKEW_S = 60;
 
 /** No 0/O or 1/I/L, so a code typed by hand is hard to get wrong. */
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -180,20 +183,26 @@ export type MessageOutcome = "matched" | "no_code" | "unknown_code" | "bad_sende
  * A WhatsApp message arrived from `from` (Meta's wa_id: the sender's number
  * in international form without "+"). If it carries a live code, record the
  * sender's phone hash against that sign-in. A code can be claimed only once.
+ *
+ * `sentAt` is when the sender sent it (Meta's message timestamp). A message
+ * sent before the code was issued can't be proof for it: that would be a
+ * delayed or redelivered message whose old code happens to match a new one.
  */
 export async function recordWhatsAppMessage(
   db: Queryable,
-  message: { from: unknown; text: unknown },
+  message: { from: unknown; text: unknown; sentAt?: Date | null },
   now: Date = new Date(),
 ): Promise<MessageOutcome> {
   const code = codeFromMessage(message.text);
   if (!code) return "no_code";
   const phone = typeof message.from === "string" ? normalizePhone(`+${message.from.replace(/^\+/, "")}`) : null;
   if (!phone) return "bad_sender";
+  const sentAt = message.sentAt ?? null;
   const { rowCount } = await db.query(
     `UPDATE whatsapp_sign_ins SET phone_hash = $1, matched_at = $3
-      WHERE code_hash = $2 AND phone_hash IS NULL AND expires_at > $3`,
-    [hashPhone(phone), hashSecret(code), now],
+      WHERE code_hash = $2 AND phone_hash IS NULL AND expires_at > $3
+        AND ($4::timestamptz IS NULL OR $4::timestamptz >= created_at - $5::interval)`,
+    [hashPhone(phone), hashSecret(code), now, sentAt, `${WHATSAPP_CLOCK_SKEW_S} seconds`],
   );
   return rowCount ? "matched" : "unknown_code";
 }
@@ -231,6 +240,16 @@ export async function collectWhatsAppSignIn(
   });
 }
 
+/**
+ * The waiting page polls and also has an "I've sent it" button, so two
+ * requests can try to collect the same sign-in. Only one gets the session;
+ * the other finds the row gone. If that browser already holds a parent
+ * session, the sign-in worked and the loser should say so, not "expired".
+ */
+export async function hasPhoneSession(db: Queryable, sessionBearer: string | undefined, now: Date): Promise<boolean> {
+  return (await sessionIdentity(db, sessionBearer, now))?.kind === "phone";
+}
+
 /* ------------------------------------------------------------------ */
 /* Meta's webhook                                                      */
 /* ------------------------------------------------------------------ */
@@ -247,6 +266,13 @@ export interface InboundTextMessage {
   from: string;
   text: string;
   phoneNumberId: string | null;
+  /** Meta's send time (Unix seconds), or null when missing or unreadable. */
+  sentAt: Date | null;
+}
+
+function messageTime(raw: unknown): Date | null {
+  if (typeof raw !== "string" || !/^\d{1,12}$/.test(raw)) return null;
+  return new Date(Number(raw) * 1000);
 }
 
 /** The text messages in a WhatsApp Cloud API webhook payload. Everything else is ignored. */
@@ -265,9 +291,9 @@ export function inboundTextMessages(payload: unknown): InboundTextMessage[] {
       const messages = value.messages;
       if (!Array.isArray(messages)) continue;
       for (const message of messages) {
-        const m = message as { from?: unknown; type?: unknown; text?: { body?: unknown } };
+        const m = message as { from?: unknown; type?: unknown; timestamp?: unknown; text?: { body?: unknown } };
         if (m.type === "text" && typeof m.from === "string" && typeof m.text?.body === "string") {
-          out.push({ from: m.from, text: m.text.body, phoneNumberId });
+          out.push({ from: m.from, text: m.text.body, phoneNumberId, sentAt: messageTime(m.timestamp) });
         }
       }
     }
@@ -288,7 +314,7 @@ export function confirmationText(orgName: string): string {
 /**
  * Reply to a parent whose code matched. A reply inside the 24-hour window
  * the parent's own message opened is a free-form service message: no
- * template, and Meta doesn't charge for the first 1,000 a month per number.
+ * template, and Meta doesn't charge for it under its current pricing.
  * Sent only when WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are set.
  */
 export async function sendSignInConfirmation(

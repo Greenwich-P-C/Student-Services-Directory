@@ -22,6 +22,7 @@ import {
   startWhatsAppSignIn,
   validWebhookSignature,
   WHATSAPP_CALLER_LIMIT,
+  WHATSAPP_CLOCK_SKEW_S,
   WHATSAPP_CODE_TTL_MS,
   hashCaller,
   WHATSAPP_PENDING_COOKIE,
@@ -44,7 +45,8 @@ const APP_SECRET = "test-app-secret-not-real";
 const CALLER = "203.0.113.7";
 
 /** A text message from `from` (wa_id digits) in Meta's webhook shape. */
-function webhookPayload(from: string, body: string, phoneNumberId = "1234567890") {
+/** `sentAt` defaults to now: Meta stamps each message with its send time. */
+function webhookPayload(from: string, body: string, phoneNumberId = "1234567890", sentAt = new Date()) {
   return {
     object: "whatsapp_business_account",
     entry: [
@@ -57,7 +59,7 @@ function webhookPayload(from: string, body: string, phoneNumberId = "1234567890"
               messaging_product: "whatsapp",
               metadata: { display_phone_number: "61491570313", phone_number_id: phoneNumberId },
               contacts: [{ profile: { name: "Test" }, wa_id: from }],
-              messages: [{ from, id: "wamid.test", timestamp: "0", type: "text", text: { body } }],
+              messages: [{ from, id: "wamid.test", timestamp: String(Math.floor(sentAt.getTime() / 1000)), type: "text", text: { body } }],
             },
           },
         ],
@@ -304,6 +306,17 @@ describe("collect route", () => {
     expect(await (await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }))).json()).toEqual({
       status: "expired",
     });
+    // The "I've sent it" button and the poll raced, and this request lost:
+    // the browser already holds the new session, so it reports success.
+    const session = cookies[0]!.split(";")[0]!;
+    const raced = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: `${cookie}; ${session}` }));
+    expect(await raced.json()).toEqual({ status: "signed-in" });
+    expect(raced.headers.getSetCookie()).toEqual([expect.stringMatching(/^ssd_wa_pending=; /)]);
+    // An email session doesn't count.
+    const business = await cookieFor(db.pool, "o@example.test");
+    expect(
+      await (await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: `${cookie}; ${business}` }))).json(),
+    ).toEqual({ status: "expired" });
     // Another site can't drive it.
     const cross = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie, origin: "https://evil.example" }));
     expect(cross.status).toBe(403);
@@ -371,6 +384,18 @@ describe("Meta webhook", () => {
     expect((await collectWhatsAppSignIn(db.pool, started.cookie)).status).toBe("signed-in");
   });
 
+  it("refuses a message sent before its code was issued, such as a late redelivery", async () => {
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    const before = new Date(NOW.getTime() - (WHATSAPP_CLOCK_SKEW_S + 5) * 1000);
+    const late = { from: "61491570006", text: started.code };
+    expect(await recordWhatsAppMessage(db.pool, { ...late, sentAt: before }, NOW)).toBe("unknown_code");
+    // Within the allowed clock difference, or with no send time (simulated), it matches.
+    const skewed = new Date(NOW.getTime() - (WHATSAPP_CLOCK_SKEW_S - 5) * 1000);
+    expect(await recordWhatsAppMessage(db.pool, { ...late, sentAt: skewed }, NOW)).toBe("matched");
+    const other = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: other.code }, NOW)).toBe("matched");
+  });
+
   it("still signs in when the courtesy reply fails", async () => {
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
     // Meta's error body can echo the recipient; none of it may reach the logs except numeric codes.
@@ -388,12 +413,14 @@ describe("Meta webhook", () => {
   });
 
   it("reads only text messages from the payload", () => {
-    const payload = webhookPayload("61491570006", "K7P-4QX");
+    const payload = webhookPayload("61491570006", "K7P-4QX", "1234567890", new Date("2026-11-20T00:00:00Z"));
     (payload.entry[0]!.changes[0]!.value.messages as unknown[]).push(
       { from: "61491570156", type: "image", image: { id: "1" } },
       { from: "61491570156", type: "text" },
     );
-    expect(inboundTextMessages(payload)).toEqual([{ from: "61491570006", text: "K7P-4QX", phoneNumberId: "1234567890" }]);
+    expect(inboundTextMessages(payload)).toEqual([
+      { from: "61491570006", text: "K7P-4QX", phoneNumberId: "1234567890", sentAt: new Date("2026-11-20T00:00:00Z") },
+    ]);
     expect(inboundTextMessages({ entry: [{ changes: [{ field: "statuses", value: {} }] }] })).toEqual([]);
     expect(inboundTextMessages(null)).toEqual([]);
   });
@@ -412,7 +439,7 @@ describe("migration 0013", () => {
     await admin.end();
   });
 
-  it("replaces the email list with a phone list, resets likes and keeps business sessions", async () => {
+  it("replaces the email list with a phone list, resets likes, keeps business sessions and stays readable by the previous build", async () => {
     const name = `ssd_test_mig13_${randomBytes(6).toString("hex")}`;
     const admin = new pg.Client({ connectionString: server });
     await admin.connect();
@@ -455,9 +482,31 @@ describe("migration 0013", () => {
 
       expect(await migrate(url, MIGRATIONS_DIR, env, NOW)).toEqual(["0013_whatsapp_parent_sign_in.sql"]);
 
-      expect((await client.query("SELECT to_regclass('allowlist_emails') AS t")).rows[0].t).toBeNull();
+      expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_phones")).rows[0].n).toBe(0);
       expect((await client.query("SELECT count(*)::int AS n FROM likes")).rows[0].n).toBe(0);
+
+      // The previous build keeps serving on this schema until promotion, and
+      // again after a rollback. Its queries (verbatim from before 0013) still
+      // run: likes count zero and nobody is on its list.
+      const listingId = rows[0]!.id;
+      const phoneHash = hashPhone("+61491570006");
+      await client.query("INSERT INTO allowlist_phones (phone_hash) VALUES ($1)", [phoneHash]);
+      await client.query("INSERT INTO likes (listing_id, phone_hash, created_at) VALUES ($1, $2, now())", [listingId, phoneHash]);
+      const oldEmail = hashEmail("p@example.test");
+      const oldCount = await client.query(
+        `SELECT (SELECT count(*)::int FROM likes k
+                   JOIN allowlist_emails a ON a.email_hash = k.email_hash
+                  WHERE k.listing_id = $1) AS like_count`,
+        [listingId],
+      );
+      expect(oldCount.rows).toEqual([{ like_count: 0 }]);
+      expect((await client.query("SELECT EXISTS (SELECT 1 FROM allowlist_emails WHERE email_hash = $1) AS p", [oldEmail])).rows).toEqual([{ p: false }]);
+      expect((await client.query("SELECT listing_id FROM likes WHERE email_hash = $1 AND listing_id = ANY($2::uuid[])", [oldEmail, [listingId]])).rows).toEqual([]);
+      await client.query("DELETE FROM likes WHERE listing_id = $1::uuid AND email_hash = $2", [listingId, oldEmail]);
+      expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
+      // The new build's like survives the old build's queries.
+      expect((await client.query("SELECT count(*)::int AS n FROM likes")).rows[0].n).toBe(1);
       expect((await client.query("SELECT email_hash, phone_hash FROM auth_sessions")).rows).toEqual([
         { email_hash: hashEmail("owner@example.test"), phone_hash: null },
       ]);

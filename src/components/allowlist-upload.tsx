@@ -75,7 +75,20 @@ export function AllowlistUpload() {
         <div className="row-2">
           <div className="field">
             <label htmlFor="csv">CSV file</label>
-            <input id="csv" name="csv" type="file" accept=".csv,text/csv" onChange={markInputsChanged} />
+            {/*
+              `required` only drives :valid, which the no-JavaScript stale-preview
+              rule in admin.css reads as "a file is chosen". Preview submits with
+              formNoValidate, so a pasted list works without a file.
+            */}
+            <input
+              id="csv"
+              name="csv"
+              type="file"
+              accept=".csv,text/csv"
+              required
+              aria-required="false"
+              onChange={markInputsChanged}
+            />
           </div>
           <div className="field">
             <label htmlFor="phoneColumn">Phone column header (optional)</label>
@@ -123,7 +136,7 @@ export function AllowlistUpload() {
           </p>
         )}
         <div>
-          <button className="btn" type="submit" disabled={pending}>
+          <button className="btn" type="submit" formNoValidate disabled={pending}>
             {pending ? "Reading…" : "Preview"}
           </button>
         </div>

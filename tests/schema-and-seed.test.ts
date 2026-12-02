@@ -50,7 +50,8 @@ describe("schema", () => {
 
   it("stores only a phone hash on the parent list, with no years", async () => {
     expect(await columns("allowlist_phones")).toEqual(["phone_hash"]);
-    expect((await db.pool.query("SELECT to_regclass('allowlist_emails') AS t")).rows[0].t).toBeNull();
+    // The old email list stays, empty, only so the previous build can serve during cutover.
+    expect((await db.pool.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
   });
 
   it("has no plain email or phone column in parent-facing tables", async () => {

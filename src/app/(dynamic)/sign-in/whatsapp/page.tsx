@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
+import Link from "next/link";
 import { finishWhatsAppAction, simulateWhatsAppAction, startWhatsAppAction } from "@/app/actions/auth";
 import { WhatsAppQr } from "@/components/whatsapp-qr";
 import { WhatsAppWaiter } from "@/components/whatsapp-waiter";
-import { safeNextPath } from "@/lib/auth/sign-in";
+import { redirect } from "next/navigation";
+import { readCookie, safeNextPath, SESSION_COOKIE } from "@/lib/auth/sign-in";
 import {
+  hasPhoneSession,
   pendingWhatsAppSignIn,
   signInMessageText,
   WHATSAPP_PENDING_COOKIE,
@@ -35,7 +38,12 @@ export default async function WhatsAppSignInPage({
   const next = safeNextPath(typeof params.next === "string" ? params.next : "/");
   const h = await headers();
   const cookie = (await cookies()).get(WHATSAPP_PENDING_COOKIE)?.value;
-  const pending = await pendingWhatsAppSignIn(getDb(), cookie, requestNow(h));
+  const db = getDb();
+  const now = requestNow(h);
+  const pending = await pendingWhatsAppSignIn(db, cookie, now);
+  // Already signed in with WhatsApp, e.g. the poll and "I've sent it" both
+  // collected the same code and this one lost the race: go on.
+  if (!pending && (await hasPhoneSession(db, readCookie(h, SESSION_COOKIE), now))) redirect(next);
   const businessNumber = whatsAppBusinessNumber();
   const simulate = whatsAppSimulationEnabled();
 
@@ -45,6 +53,11 @@ export default async function WhatsAppSignInPage({
         <h1>Sign in with WhatsApp</h1>
         <p className="flash flash-error" role="alert">
           WhatsApp sign-in isn&rsquo;t set up yet. Please try again later.
+        </p>
+        <p>
+          <Link className="btn btn-secondary" href="/" prefetch={false}>
+            Back to the directory
+          </Link>
         </p>
       </div>
     );

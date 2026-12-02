@@ -631,8 +631,8 @@ html:has(.editor-save-bar) { scroll-padding-bottom: 108px; }
 .admin-privacy-note { max-width: 52ch; }
 .admin-privacy-head { display: inline-flex; align-items: center; gap: 4px; color: var(--royal-dark); vertical-align: -2px; }
 .allowlist-nojs-stale { display: none; }
-.allowlist-upload:not([data-hydrated="true"]):has(#csv:valid, #emailColumn:not(:placeholder-shown)) .allowlist-nojs-stale { display: block; }
-.allowlist-upload:not([data-hydrated="true"]):has(#csv:valid, #emailColumn:not(:placeholder-shown)) .admin-preview-card { display: none; }
+.allowlist-upload:not([data-hydrated="true"]):has(#csv:valid, #phoneColumn:not(:placeholder-shown), #pasted:not(:placeholder-shown)) .allowlist-nojs-stale { display: block; }
+.allowlist-upload:not([data-hydrated="true"]):has(#csv:valid, #phoneColumn:not(:placeholder-shown), #pasted:not(:placeholder-shown)) .admin-preview-card { display: none; }
 .admin-preview-card { border-color: var(--gold-border); border-width: 1.5px; min-width: 0; }
 .admin-preview-card > div { min-width: 0; }
 .admin-preview-card h2 { overflow-wrap: anywhere; }

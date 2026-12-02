@@ -7,8 +7,16 @@
 --
 -- Likes now belong to a parent's phone hash. Existing likes and the parent
 -- email list hold email hashes, which can't be turned into phone hashes, so
--- both are dropped (owner decision: likes reset). Business and admin sessions
+-- both are emptied (owner decision: likes reset). Business and admin sessions
 -- carry on; parents signed in by email stay signed in but can no longer like.
+--
+-- The production build runs migrations before the new code serves, so the
+-- previous build keeps serving on this schema until promotion, and again
+-- after a failed build or an Instant Rollback. It still reads
+-- allowlist_emails and likes.email_hash, so both stay readable here: the
+-- email list is kept but empty, and likes.email_hash becomes a generated copy
+-- of phone_hash. The old build then shows zero likes and lets nobody like.
+-- A later migration drops both once the cutover is verified.
 
 -- Take the locks in the order the old app's like queries open these tables
 -- (likes, then allowlist_emails), so a running old deployment can't deadlock
@@ -19,12 +27,15 @@ CREATE TABLE allowlist_phones (
   phone_hash bytea PRIMARY KEY CHECK (octet_length(phone_hash) = 32)
 );
 
-DROP TABLE allowlist_emails;
+-- Kept for the previous build only (see above). Nothing in this build reads it.
+TRUNCATE allowlist_emails;
 
 TRUNCATE likes;
 ALTER TABLE likes RENAME COLUMN email_hash TO phone_hash;
 ALTER TABLE likes RENAME CONSTRAINT likes_email_hash_check TO likes_phone_hash_check;
 ALTER INDEX likes_email_hash_idx RENAME TO likes_phone_hash_idx;
+-- Read-only copy for the previous build's queries (see above).
+ALTER TABLE likes ADD COLUMN email_hash bytea GENERATED ALWAYS AS (phone_hash) STORED;
 
 -- A session belongs to an email (business or admin) or a phone (parent).
 ALTER TABLE auth_sessions ALTER COLUMN email_hash DROP NOT NULL;

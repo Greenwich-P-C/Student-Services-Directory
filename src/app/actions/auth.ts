@@ -13,6 +13,7 @@ import {
 import { deleteAllSessions, deleteSession } from "@/lib/auth/tokens";
 import {
   collectWhatsAppSignIn,
+  hasPhoneSession,
   pendingWhatsAppSignIn,
   recordWhatsAppMessage,
   signInMessageText,
@@ -96,9 +97,16 @@ export async function finishWhatsAppAction(form: FormData): Promise<void> {
   const next = safeNextPath(formString(form, "next"));
   const h = await headers();
   const jar = await cookies();
-  const result = await collectWhatsAppSignIn(getDb(), jar.get(WHATSAPP_PENDING_COOKIE)?.value, requestNow(h));
+  const db = getDb();
+  const now = requestNow(h);
+  const result = await collectWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now);
   if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
-  if (result.status === "expired") redirect(whatsAppPage(next, "expired"));
+  if (result.status === "expired") {
+    jar.delete(WHATSAPP_PENDING_COOKIE);
+    // The waiting page's poll may have collected it first.
+    if (await hasPhoneSession(db, jar.get(SESSION_COOKIE)?.value, now)) redirect(next);
+    redirect(whatsAppPage(next, "expired"));
+  }
   jar.delete(WHATSAPP_PENDING_COOKIE);
   await setSessionCookie(result.sessionSecret);
   redirect(next);

@@ -271,14 +271,15 @@ matches the code to the waiting browser and signs that browser in. Codes last
 10 minutes and work once. The waiting page checks every three seconds, and an
 "I've sent it" button does the same without JavaScript.
 
-Messages people send to a business are free. The optional reply is a service
-message, and Meta's rate card makes the first 1,000 a month per number free.
-Check the current rate card before setting `WHATSAPP_ACCESS_TOKEN`.
+Messages people send to a business are free. The optional reply is a
+free-form service message sent inside the 24-hour window the parent's own
+message opens, which Meta doesn't charge for under its current pricing. Check
+Meta's WhatsApp pricing page before setting `WHATSAPP_ACCESS_TOKEN`.
 
 Each IP address can have 30 codes waiting at once, so parents sharing school
-Wi-Fi can still sign in. The site keeps at most 5,000 sign-ins started in the
-last 10 minutes. The sign-in table stores a keyed hash of the address, never
-the address itself.
+Wi-Fi can still sign in. New codes stop while 5,000 sign-ins started in the
+last 10 minutes are still stored; a finished sign-in deletes its row. The
+sign-in table stores a keyed hash of the address, never the address itself.
 
 The parent list holds phone numbers. An admin replaces it on the Parent
 allowlist page from the family form's CSV export or a pasted list of the P&C
@@ -303,10 +304,14 @@ To set it up:
    `WHATSAPP_VERIFY_TOKEN`. Then subscribe to the `messages` field.
 6. Upload the parent list, then sign in from a listed phone to check it.
 
-Migration `0013_whatsapp_parent_sign_in.sql` drops the parent email list and
+Migration `0013_whatsapp_parent_sign_in.sql` empties the parent email list and
 every like, because email hashes can't become phone hashes. Business and admin
 sessions keep working. Parents signed in by email stay signed in but can no
-longer like. After it runs, upload the parent list with phone numbers.
+longer like. After it runs, upload the parent list with phone numbers. The
+previous build keeps working on the new schema, showing no likes and letting
+nobody like, so the build before promotion and an Instant Rollback still
+serve. Don't upload an email parent list from a previous build after `0013`
+runs. A later migration removes the old email list and `likes.email_hash`.
 
 `public/.well-known/security.txt` expires on 2027-11-30. Renew its `Expires`
 date before then. A unit test fails once it lapses.
@@ -376,8 +381,8 @@ Before any rollback, check which deployment the production alias points at.
    the Production Deployment tile. On Hobby, Vercel offers only the
    immediately previous production deployment. For anything older, fix forward.
 2. Check that the selected build can read the current Neon schema. Builds
-   from before migration `0010` require the earlier schema, and builds from
-   before `0013` still read the dropped parent email list. Instant Rollback
+   from before migration `0010` require the earlier schema. Builds from
+   before `0013` run on it with no likes. Instant Rollback
    switches traffic to an existing build. Handle any database restore
    separately.
 3. Confirm the dialog lists `greenwichpnc.org.au`. Click **Confirm Rollback**

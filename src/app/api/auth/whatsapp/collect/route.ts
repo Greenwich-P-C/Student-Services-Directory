@@ -1,5 +1,5 @@
-import { clearPendingWhatsAppCookieHeader, readCookie, sessionCookieHeader } from "@/lib/auth/sign-in";
-import { collectWhatsAppSignIn, WHATSAPP_PENDING_COOKIE } from "@/lib/auth/whatsapp";
+import { clearPendingWhatsAppCookieHeader, readCookie, SESSION_COOKIE, sessionCookieHeader } from "@/lib/auth/sign-in";
+import { collectWhatsAppSignIn, hasPhoneSession, WHATSAPP_PENDING_COOKIE } from "@/lib/auth/whatsapp";
 import { requestNow } from "@/lib/clock";
 import { getDb } from "@/lib/db/pool";
 import { json, route } from "@/lib/http";
@@ -9,14 +9,15 @@ import { json, route } from "@/lib/http";
  * "signed-in" }; on "signed-in" it also sets the session cookie.
  */
 export const POST = route(async (request: Request) => {
-  const result = await collectWhatsAppSignIn(
-    getDb(),
-    readCookie(request.headers, WHATSAPP_PENDING_COOKIE),
-    requestNow(request.headers),
-  );
-  if (result.status !== "signed-in") return json({ status: result.status });
+  const db = getDb();
+  const now = requestNow(request.headers);
+  const result = await collectWhatsAppSignIn(db, readCookie(request.headers, WHATSAPP_PENDING_COOKIE), now);
+  if (result.status === "pending") return json({ status: "pending" });
   const headers = new Headers();
-  headers.append("set-cookie", sessionCookieHeader(result.sessionSecret));
+  if (result.status === "signed-in") headers.append("set-cookie", sessionCookieHeader(result.sessionSecret));
   headers.append("set-cookie", clearPendingWhatsAppCookieHeader());
-  return json({ status: "signed-in" }, { headers });
+  if (result.status === "signed-in") return json({ status: "signed-in" }, { headers });
+  // The "I've sent it" button may have collected it first.
+  const signedIn = await hasPhoneSession(db, readCookie(request.headers, SESSION_COOKIE), now);
+  return json({ status: signedIn ? "signed-in" : "expired" }, { headers });
 });

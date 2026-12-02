@@ -299,6 +299,37 @@ test("a section scrolled to the top of an admin page stays clear of the sticky t
   }
 });
 
+test("without JavaScript, a pasted parent list previews and a changed input hides the old preview", async ({ browser }, testInfo) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: testInfo.project.use.viewport ?? undefined,
+    hasTouch: testInfo.project.use.hasTouch ?? false,
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    await signInAs(context, "admin@example.test");
+    const page = await context.newPage();
+    await page.goto("/admin/allowlist");
+    // ACMA's fictional mobiles only. No file chosen: the pasted list is used.
+    await page.locator("#pasted").fill("0491 570 158\n+61 491 570 159");
+    await page.getByRole("button", { name: "Preview" }).click();
+    const preview = page.getByTestId("allowlist-preview");
+    await expect(preview).toBeVisible();
+    await expect(preview.getByTestId("preview-unique")).toHaveText("2");
+    await expect(page.locator(".allowlist-nojs-stale")).toBeHidden();
+    await capture(page, testInfo, "15b-admin-allowlist-nojs-preview", "Parent list preview without JavaScript, from pasted numbers");
+
+    // Changing an input after the preview hides it until Preview runs again.
+    await page.locator("#phoneColumn").fill("Mobile");
+    await expect(preview).toBeHidden();
+    await expect(page.locator(".allowlist-nojs-stale")).toBeVisible();
+    await capture(page, testInfo, "15c-admin-allowlist-nojs-stale", "Without JavaScript, a changed input hides the old preview");
+  } finally {
+    await context.close();
+  }
+});
+
 test("admin categories and admin list", async ({ browser }, testInfo) => {
   const admin = await asAdmin(browser, testInfo);
   await admin.page.goto("/admin/categories");
