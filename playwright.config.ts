@@ -11,6 +11,9 @@ const serverEnv = {
   // specs hash with: an exported EMAIL_HASH_KEY, else the development key.
   EMAIL_HASH_KEY: process.env.EMAIL_HASH_KEY?.trim() || DEV_EMAIL_HASH_KEY,
   E2E_TEST_HOOKS: "1",
+  // A mobile number ACMA reserves for fiction, so the waiting page shows its
+  // WhatsApp button and desktop QR code.
+  WHATSAPP_BUSINESS_NUMBER: "+61491570313",
   NEXT_TELEMETRY_DISABLED: "1",
   STRIPE_LINK_STANDARD: "https://buy.stripe.com/test_e2e_standard",
   STRIPE_LINK_PREMIUM: "https://buy.stripe.com/test_e2e_premium",

@@ -20,7 +20,7 @@ export async function likeAction(form: FormData): Promise<void> {
   const back = safeNextPath(formString(form, "back"));
   const anchor = `listing-${listingId}`;
   const { db, now, viewer } = await requestContext();
-  if (!viewer) redirect(`/sign-in?next=${encodeURIComponent(back)}`);
+  if (!viewer) redirect(`/sign-in/whatsapp?next=${encodeURIComponent(back)}`);
   try {
     if (formString(form, "intent") === "unlike") await unlikeListing(db, viewer, listingId);
     else await likeListing(db, viewer, listingId, now);

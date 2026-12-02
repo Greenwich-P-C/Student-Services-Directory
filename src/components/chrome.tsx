@@ -50,14 +50,16 @@ export function SiteHeader({ viewer }: { viewer: Viewer | null }) {
                   Admin
                 </Link>
               )}
-              <Link className="pill-link" href="/business" prefetch={false}>
-                My listings
-              </Link>
+              {viewer.email !== null && (
+                <Link className="pill-link" href="/business" prefetch={false}>
+                  My listings
+                </Link>
+              )}
               <form action={signOut} className="inline-form">
                 <button type="submit">Sign out</button>
               </form>
             </div>
-            <small>Signed in as {viewer.email}</small>
+            <small>{viewer.email !== null ? `Signed in as ${viewer.email}` : "Signed in with WhatsApp"}</small>
           </>
         ) : (
           <Link className="pill-link masthead-sign-in" href="/sign-in" prefetch={false}>

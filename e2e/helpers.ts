@@ -2,8 +2,9 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 import pg from "pg";
-import { createSession } from "../src/lib/auth/tokens";
-import { E2E_DATABASE_URL, PORT_DEFAULT, SCREENSHOT_DIR } from "./env";
+import { createPhoneSession, createSession } from "../src/lib/auth/tokens";
+import { hashPhone } from "../src/lib/phone";
+import { E2E_DATABASE_URL, E2E_PHONES, PORT_DEFAULT, SCREENSHOT_DIR } from "./env";
 
 let pool: pg.Pool | undefined;
 export function db(): pg.Pool {
@@ -17,6 +18,19 @@ export async function signInAs(context: BrowserContext, email: string): Promise<
   await context.addCookies([
     { name: "ssd_session", value: secret, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
   ]);
+}
+
+/** Sign in as a parent with WhatsApp number `phone` by creating a session row and setting its cookie. */
+export async function signInAsParent(context: BrowserContext, phone: string): Promise<void> {
+  const { secret } = await createPhoneSession(db(), hashPhone(phone));
+  await context.addCookies([
+    { name: "ssd_session", value: secret, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
+  ]);
+}
+
+/** This project's parent numbers. */
+export function phones(testInfo: TestInfo): { parent: string; leaver: string } {
+  return E2E_PHONES[who(testInfo)];
 }
 
 /** A per-project suffix, so specs that write data can run for both widths. */

@@ -64,7 +64,7 @@ export default async function BrowsePage({ searchParams }: { searchParams: Searc
   const [categories, allListings, calendar] = await Promise.all([listCategories(db), searchPublicListings(db, {}, now), loadSchoolCalendar(db)]);
   const filters = selectionToFilters(selection);
   const filtered = filterListings(allListings, filters);
-  const liked = viewer ? await likedListingIds(db, viewer.emailHash, allListings.map((l) => l.id)) : new Set<string>();
+  const liked = viewer ? await likedListingIds(db, viewer.phoneHash, allListings.map((l) => l.id)) : new Set<string>();
   const jsonLd = buildDirectoryJsonLd(safeAppBaseUrl(), organisationName(), filtered);
 
   return (

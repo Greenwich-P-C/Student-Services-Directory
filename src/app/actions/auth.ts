@@ -1,6 +1,6 @@
 "use server";
 
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   completeSignIn,
@@ -11,10 +11,23 @@ import {
   SESSION_COOKIE,
 } from "@/lib/auth/sign-in";
 import { deleteAllSessions, deleteSession } from "@/lib/auth/tokens";
+import {
+  collectWhatsAppSignIn,
+  hasPhoneSession,
+  pendingWhatsAppSignIn,
+  recordWhatsAppMessage,
+  signInMessageText,
+  startWhatsAppSignIn,
+  WHATSAPP_CODE_TTL_MS,
+  WHATSAPP_PENDING_COOKIE,
+  whatsAppSimulationEnabled,
+} from "@/lib/auth/whatsapp";
 import { requestNow } from "@/lib/clock";
+import { isProduction } from "@/lib/config";
 import { getDb } from "@/lib/db/pool";
 import { isAppError } from "@/lib/errors";
 import { clearSessionCookie, formString, setSessionCookie } from "@/lib/page";
+import { normalizePhone } from "@/lib/phone";
 
 export interface SignInFormState {
   error?: string;
@@ -44,6 +57,74 @@ export async function finishSignInAction(form: FormData): Promise<void> {
   if (!signedIn) redirect("/sign-in?expired=1");
   await setSessionCookie(signedIn.sessionSecret);
   redirect(next);
+}
+
+function whatsAppPage(next: string, flag?: "waiting" | "expired" | "busy"): string {
+  const params = new URLSearchParams();
+  if (next !== "/") params.set("next", next);
+  if (flag) params.set(flag, "1");
+  const query = params.toString();
+  return `/sign-in/whatsapp${query ? `?${query}` : ""}`;
+}
+
+/** Parents: get a code to send from WhatsApp. A browser with a live code keeps it. */
+export async function startWhatsAppAction(form: FormData): Promise<void> {
+  const next = safeNextPath(formString(form, "next"));
+  const h = await headers();
+  const now = requestNow(h);
+  const db = getDb();
+  const jar = await cookies();
+  if (await pendingWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now)) redirect(whatsAppPage(next));
+  let cookie: string;
+  try {
+    cookie = (await startWhatsAppSignIn(db, requesterAddress(h), now)).cookie;
+  } catch (error) {
+    if (isAppError(error) && error.code === "rate_limited") redirect(whatsAppPage(next, "busy"));
+    throw error;
+  }
+  jar.set(WHATSAPP_PENDING_COOKIE, cookie, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isProduction(),
+    path: "/",
+    maxAge: Math.floor(WHATSAPP_CODE_TTL_MS / 1000),
+  });
+  redirect(whatsAppPage(next));
+}
+
+/** "I've sent it": the no-JavaScript way to finish; the waiting page also polls. */
+export async function finishWhatsAppAction(form: FormData): Promise<void> {
+  const next = safeNextPath(formString(form, "next"));
+  const h = await headers();
+  const jar = await cookies();
+  const db = getDb();
+  const now = requestNow(h);
+  const result = await collectWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now);
+  if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
+  if (result.status === "expired") {
+    // The pending cookie stays: another tab may have just replaced it with
+    // a new code. The waiting page's poll may have collected this one first.
+    if (await hasPhoneSession(db, jar.get(SESSION_COOKIE)?.value, now)) redirect(next);
+    redirect(whatsAppPage(next, "expired"));
+  }
+  jar.delete(WHATSAPP_PENDING_COOKIE);
+  await setSessionCookie(result.sessionSecret);
+  redirect(next);
+}
+
+/** Development and E2E only: act as if `phone` sent this browser's code from WhatsApp. */
+export async function simulateWhatsAppAction(form: FormData): Promise<void> {
+  const next = safeNextPath(formString(form, "next"));
+  if (!whatsAppSimulationEnabled()) redirect(whatsAppPage(next));
+  const h = await headers();
+  const now = requestNow(h);
+  const db = getDb();
+  const pending = await pendingWhatsAppSignIn(db, (await cookies()).get(WHATSAPP_PENDING_COOKIE)?.value, now);
+  const phone = normalizePhone(formString(form, "phone"));
+  if (pending && phone) {
+    await recordWhatsAppMessage(db, { from: phone.slice(1), text: signInMessageText(pending.code) }, now);
+  }
+  redirect(whatsAppPage(next));
 }
 
 export async function signOut(): Promise<void> {

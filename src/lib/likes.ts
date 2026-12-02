@@ -5,12 +5,16 @@ import type { Viewer } from "@/lib/auth/viewer";
 import { isPubliclyVisible } from "@/lib/listings/public";
 
 export const NOT_ON_ALLOWLIST_MESSAGE =
-  "Only parents on the school's family list can like listings. If you filled in the family form, sign in with the email you gave there.";
+  "Only parents on the P&C's parent list can like listings. Sign in with WhatsApp from the number the P&C has for you.";
+
+export const EMAIL_SIGN_IN_CANNOT_LIKE_MESSAGE =
+  "Parents like listings after signing in with WhatsApp. Sign out, then sign in with WhatsApp.";
 
 /**
- * Like a visible listing. Only emails on the list of current parents may
- * like; a repeat like changes nothing. Likes store the email's hash, not the
- * email, and carry across school years while the parent stays on the list.
+ * Like a visible listing. Only parents signed in with WhatsApp whose number
+ * is on the list of current parents may like; a repeat like changes nothing.
+ * Likes store the phone's keyed hash, not the number, and carry across
+ * school years while the parent stays on the list.
  */
 export async function likeListing(
   db: Queryable,
@@ -18,45 +22,48 @@ export async function likeListing(
   listingId: string,
   now: Date = new Date(),
 ): Promise<void> {
+  if (!viewer.phoneHash) throw new AppError("forbidden", EMAIL_SIGN_IN_CANNOT_LIKE_MESSAGE);
   if (!viewer.isApprovedParent) throw new AppError("forbidden", NOT_ON_ALLOWLIST_MESSAGE);
   if (!(await isPubliclyVisible(db, listingId, now))) throw new AppError("not_found", "Listing not found.");
   // Re-check the list in the write itself, in case the parent was removed
-  // since the viewer was read.
+  // since the viewer was read. The phone hash also goes into email_hash, which
+  // keeps the table's original key until a contract migration drops it (0013).
   const { rowCount } = await db.query(
-    `INSERT INTO likes (listing_id, email_hash, created_at)
-     SELECT $1, $2, $3
-      WHERE EXISTS (SELECT 1 FROM allowlist_emails WHERE email_hash = $2)
+    `INSERT INTO likes (listing_id, phone_hash, email_hash, created_at)
+     SELECT $1, $2, $2, $3
+      WHERE EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $2)
      ON CONFLICT DO NOTHING`,
-    [listingId, viewer.emailHash, now],
+    [listingId, viewer.phoneHash, now],
   );
   if (rowCount === 0) {
-    const { rows } = await db.query("SELECT 1 FROM likes WHERE listing_id = $1 AND email_hash = $2", [
+    const { rows } = await db.query("SELECT 1 FROM likes WHERE listing_id = $1 AND phone_hash = $2", [
       listingId,
-      viewer.emailHash,
+      viewer.phoneHash,
     ]);
     if (rows.length === 0) throw new AppError("forbidden", NOT_ON_ALLOWLIST_MESSAGE);
   }
 }
 
-/** Remove this email's like. Allowed even after the email leaves the list. */
+/** Remove this parent's like. Allowed even after they leave the list. */
 export async function unlikeListing(db: Queryable, viewer: Viewer, listingId: string): Promise<void> {
   if (!z.uuid().safeParse(listingId).success) throw new AppError("not_found", "Listing not found.");
-  await db.query("DELETE FROM likes WHERE listing_id = $1::uuid AND email_hash = $2", [
+  if (!viewer.phoneHash) return;
+  await db.query("DELETE FROM likes WHERE listing_id = $1::uuid AND phone_hash = $2", [
     listingId,
-    viewer.emailHash,
+    viewer.phoneHash,
   ]);
 }
 
-/** Which of these listings the viewer has liked. */
+/** Which of these listings the viewer has liked. Email sign-ins never have likes. */
 export async function likedListingIds(
   db: Queryable,
-  emailHash: Buffer,
+  phoneHash: Buffer | null,
   listingIds: string[],
 ): Promise<Set<string>> {
-  if (listingIds.length === 0) return new Set();
+  if (!phoneHash || listingIds.length === 0) return new Set();
   const { rows } = await db.query<{ listing_id: string }>(
-    "SELECT listing_id FROM likes WHERE email_hash = $1 AND listing_id = ANY($2::uuid[])",
-    [emailHash, listingIds],
+    "SELECT listing_id FROM likes WHERE phone_hash = $1 AND listing_id = ANY($2::uuid[])",
+    [phoneHash, listingIds],
   );
   return new Set(rows.map((r) => r.listing_id));
 }

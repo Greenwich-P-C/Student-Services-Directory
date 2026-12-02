@@ -10,6 +10,7 @@ import {
   SESSION_TTL_MS,
   withdrawMagicLinkToken,
 } from "./tokens";
+import { WHATSAPP_CODE_TTL_MS, WHATSAPP_PENDING_COOKIE } from "./whatsapp";
 
 export { safeNextPath, SESSION_COOKIE };
 
@@ -100,6 +101,24 @@ export function sessionCookieHeader(secret: string, env: Env = process.env): str
 
 export function clearSessionCookieHeader(env: Env = process.env): string {
   const parts = [`${SESSION_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
+  if (isProduction(env)) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function pendingWhatsAppCookieHeader(value: string, env: Env = process.env): string {
+  const parts = [
+    `${WHATSAPP_PENDING_COOKIE}=${value}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${Math.floor(WHATSAPP_CODE_TTL_MS / 1000)}`,
+  ];
+  if (isProduction(env)) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function clearPendingWhatsAppCookieHeader(env: Env = process.env): string {
+  const parts = [`${WHATSAPP_PENDING_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
   if (isProduction(env)) parts.push("Secure");
   return parts.join("; ");
 }

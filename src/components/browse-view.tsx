@@ -226,8 +226,8 @@ export function BrowseView({
           )}
           {initialNotice === "not-on-list" && (
             <p className="flash flash-info" role="status">
-              Only parents on the school&rsquo;s family list can like listings. If you filled in the family form,
-              sign in with the email you gave there.
+              Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from the
+              number the P&amp;C has for you.
             </p>
           )}
 

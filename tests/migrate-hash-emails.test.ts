@@ -13,9 +13,12 @@ const HASH_MIGRATION = "0010_hash_parent_emails.sql";
 const server = inject("testServerUrl");
 const created: string[] = [];
 let earlier: string | undefined;
+/** Migrations up to and including the hash migration: later ones drop the tables it fills. */
+let throughHash: string | undefined;
 
 afterAll(async () => {
   if (earlier) await rm(earlier, { recursive: true, force: true });
+  if (throughHash) await rm(throughHash, { recursive: true, force: true });
   const admin = new pg.Client({ connectionString: server });
   await admin.connect();
   for (const name of created) await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
@@ -33,9 +36,13 @@ async function databaseBeforeHashing(): Promise<{ url: string; db: pg.Client }> 
   const url = databaseUrl(server, name);
   if (!earlier) {
     earlier = await mkdtemp(path.join(os.tmpdir(), "ssd-mig-"));
+    throughHash = await mkdtemp(path.join(os.tmpdir(), "ssd-mig-"));
     for (const file of await readdir(MIGRATIONS_DIR)) {
       if (/^\d{4}_.+\.sql$/.test(file) && file < HASH_MIGRATION) {
         await copyFile(path.join(MIGRATIONS_DIR, file), path.join(earlier, file));
+      }
+      if (/^\d{4}_.+\.sql$/.test(file) && file <= HASH_MIGRATION) {
+        await copyFile(path.join(MIGRATIONS_DIR, file), path.join(throughHash, file));
       }
     }
   }
@@ -78,7 +85,7 @@ describe("hashing stored parent emails", () => {
       );
 
       // 20 November 2026 in Sydney is in the 2026 listing year.
-      expect(await migrate(url, MIGRATIONS_DIR, env, NOW)).toContain(HASH_MIGRATION);
+      expect(await migrate(url, throughHash!, env, NOW)).toContain(HASH_MIGRATION);
 
       const hex = (emails: string[]) => emails.map((e) => hashEmail(e, env).toString("hex")).sort();
       const list = await db.query<{ email_hash: Buffer }>("SELECT * FROM allowlist_emails");
@@ -123,7 +130,7 @@ describe("hashing stored parent emails", () => {
     }
     // A query string rules out the development key, so the runner has no key.
     const withQuery = `${url}?application_name=ssd-migrate-test`;
-    await expect(migrate(withQuery, MIGRATIONS_DIR, {}, NOW)).rejects.toThrow(/Set EMAIL_HASH_KEY/);
+    await expect(migrate(withQuery, throughHash!, {}, NOW)).rejects.toThrow(/Set EMAIL_HASH_KEY/);
     const check = new pg.Client({ connectionString: url });
     await check.connect();
     try {
@@ -140,7 +147,7 @@ describe("hashing stored parent emails", () => {
       // The old like-count query opens likes first, then allowlist_emails.
       await oldApp.query("BEGIN");
       await oldApp.query("SELECT count(*) FROM likes");
-      const migration = migrate(url, MIGRATIONS_DIR, { EMAIL_HASH_KEY: DEV_EMAIL_HASH_KEY }, NOW);
+      const migration = migrate(url, throughHash!, { EMAIL_HASH_KEY: DEV_EMAIL_HASH_KEY }, NOW);
       const watcher = new pg.Client({ connectionString: url });
       await watcher.connect();
       try {

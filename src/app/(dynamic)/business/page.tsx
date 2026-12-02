@@ -8,7 +8,7 @@ import { listOwnListings, type OwnListing } from "@/lib/listings/editor";
 import { payUrlForOwnListing } from "@/lib/listings/pay";
 import { isPubliclyVisible } from "@/lib/listings/public";
 import { TIER_PRICES_AUD } from "@/lib/payments/pay-url";
-import { requireSignedIn } from "@/lib/page";
+import { requireEmailSignedIn } from "@/lib/page";
 import { currentListingYear } from "@/lib/time/school-years";
 
 export const metadata: Metadata = { title: "Your listings" };
@@ -44,7 +44,7 @@ export default async function BusinessPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { db, now, viewer } = await requireSignedIn("/business");
+  const { db, now, viewer } = await requireEmailSignedIn("/business");
   const params = await searchParams;
   const freeMode = isFreeListingsMode();
   const year = await currentListingYear(db, now);

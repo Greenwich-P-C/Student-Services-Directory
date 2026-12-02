@@ -14,6 +14,19 @@ export const E2E_DATABASE_URL = dbUrl.toString();
 
 export const PORT_DEFAULT = Number(process.env.E2E_PORT ?? 3517);
 
+/**
+ * Parent WhatsApp numbers for the run, one set per Playwright project. All are
+ * mobiles ACMA reserves for fiction (see FICTIONAL_MOBILES in src/lib/seed.ts).
+ */
+export const E2E_PHONES = {
+  phone: { parent: "+61491571266", leaver: "+61491571491" },
+  desktop: { parent: "+61491571804", leaver: "+61491572549" },
+  /** Background likes, so counts are not all zero. */
+  fans: ["+61491572665", "+61491572983"],
+  /** Never on the list. */
+  visitor: "+61491573770",
+} as const;
+
 /** 11:00 on Friday 20 November 2026, Sydney time (AEDT). */
 export const NOW = "2026-11-20T00:00:00.000Z";
 /** Just before & at Term 1 2027 rollover (2027-02-03 00:00 AEDT). */

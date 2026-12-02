@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
-import { hashEmail } from "../src/lib/email-hash";
+import { hashPhone } from "../src/lib/phone";
 import { E2E_STATE_DIR } from "./env";
 import { capture, db, listingIdByName, signInAs, who } from "./helpers";
 
@@ -228,51 +228,56 @@ test("admin pages are closed to non-admins", async ({ page, context }, testInfo)
   }
 });
 
-test("an admin replaces the parent list from the family form CSV, then adds and removes one email; only hashes are kept", async ({ browser }, testInfo) => {
+test("an admin replaces the parent list from the family form CSV, then adds and removes one number; only hashes are kept", async ({ browser }, testInfo) => {
+  // ACMA's fictional mobiles only.
   const csv = [
-    "Timestamp,Email address,Child's name,Class,Parent phone",
-    "2027/01/30 9:00:00 AM AEDT,Synthetic.One@Example.test,Kid Alpha,3B,0400 000 001",
-    "2027/01/30 9:05:00 AM AEDT,synthetic.one@example.test,Kid Beta,1A,0400 000 001",
-    "2027/01/30 9:10:00 AM AEDT,synthetic.two@example.test,Kid Gamma,KB,0400 000 002",
-    "2027/01/30 9:15:00 AM AEDT,not-an-email,Kid Delta,2C,0400 000 003",
+    "Timestamp,Email address,Child's name,Class,Parent mobile",
+    "2027/01/30 9:00:00 AM AEDT,synthetic.one@example.test,Kid Alpha,3B,0491 570 313",
+    "2027/01/30 9:05:00 AM AEDT,synthetic.one@example.test,Kid Beta,1A,+61 491 570 313",
+    "2027/01/30 9:10:00 AM AEDT,synthetic.two@example.test,Kid Gamma,KB,0491 570 737",
+    "2027/01/30 9:15:00 AM AEDT,synthetic.three@example.test,Kid Delta,2C,not a number",
   ].join("\n");
   const file = path.join(E2E_STATE_DIR, `family-form-${who(testInfo)}.csv`);
   writeFileSync(file, csv);
 
   // The upload replaces the shared list, so put the fixture parents back after.
-  const { rows: before } = await db().query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
+  const { rows: before } = await db().query<{ phone_hash: Buffer }>("SELECT phone_hash FROM allowlist_phones");
   const admin = await asAdmin(browser, testInfo);
   try {
     await admin.page.goto("/admin/allowlist");
     await admin.page.getByLabel("CSV file").setInputFiles(file);
-    await admin.page.getByRole("button", { name: "Preview" }).click();
+    await admin.page.getByRole("button", { name: "Preview CSV" }).click();
     const preview = admin.page.getByTestId("allowlist-preview");
     await expect(preview.getByTestId("preview-unique")).toHaveText("2");
     await expect(preview.getByTestId("preview-duplicates")).toHaveText("1");
     await expect(preview.getByTestId("preview-invalid")).toHaveText("1");
     await expect(preview).not.toContainText("Kid");
+    await expect(preview).not.toContainText("0491");
+    // Nothing overflows the page at phone width, and only hashes go back to the browser.
+    expect(await admin.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await admin.page.content()).not.toMatch(/491570313|491570737/);
     await capture(admin.page, testInfo, "15-admin-allowlist-preview", "Allowlist import preview: counts only, nothing stored yet");
-    await preview.getByRole("button", { name: "Replace the list with 2 emails" }).click();
+    await preview.getByRole("button", { name: "Replace the list with 2 numbers" }).click();
     await expect(admin.page.getByRole("status")).toContainText(`Replaced the parent list: 2 parents (2 added, ${before.length} removed)`);
     await expect(admin.page.getByTestId("allowlist-total")).toContainText("2 parents");
 
-    await admin.page.locator("#add-email").fill("Late.Joiner@Example.test");
+    await admin.page.locator("#add-phone").fill("+61 491 573 087");
     await admin.page.getByRole("button", { name: "Add to the list" }).click();
-    await expect(admin.page.getByRole("status")).toContainText("Email added to the list.");
-    await admin.page.locator("#remove-email").fill("synthetic.two@example.test");
+    await expect(admin.page.getByRole("status")).toContainText("Number added to the list.");
+    await admin.page.locator("#remove-phone").fill("0491 570 737");
     await admin.page.getByRole("button", { name: "Remove from the list" }).click();
-    await expect(admin.page.getByRole("status")).toContainText("Email removed from the list.");
+    await expect(admin.page.getByRole("status")).toContainText("Number removed from the list.");
     await expect(admin.page.getByTestId("allowlist-total")).toContainText("2 parents");
     await capture(admin.page, testInfo, "16-admin-allowlist-edited", "Parent list after an upload, one add and one removal");
 
-    const { rows } = await db().query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
-    expect(rows.map((r) => r.email_hash.toString("hex")).sort()).toEqual(
-      ["synthetic.one@example.test", "late.joiner@example.test"].map((e) => hashEmail(e).toString("hex")).sort(),
+    const { rows } = await db().query<{ phone_hash: Buffer }>("SELECT phone_hash FROM allowlist_phones");
+    expect(rows.map((r) => r.phone_hash.toString("hex")).sort()).toEqual(
+      ["+61491570313", "+61491573087"].map((p) => hashPhone(p).toString("hex")).sort(),
     );
   } finally {
     await admin.context.close();
-    await db().query("DELETE FROM allowlist_emails");
-    await db().query("INSERT INTO allowlist_emails (email_hash) SELECT unnest($1::bytea[])", [before.map((r) => r.email_hash)]);
+    await db().query("DELETE FROM allowlist_phones");
+    await db().query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [before.map((r) => r.phone_hash)]);
   }
 });
 
@@ -280,17 +285,50 @@ test("a section scrolled to the top of an admin page stays clear of the sticky t
   const admin = await asAdmin(browser, testInfo);
   try {
     await admin.page.goto("/admin/allowlist");
-    const heading = admin.page.getByRole("heading", { name: "Upload the family form export" });
+    const heading = admin.page.getByRole("heading", { name: "Replace the parent list" });
     await heading.evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
     const toolbar = await admin.page.locator(".admin-toolbar").boundingBox();
     const target = await heading.boundingBox();
     expect(toolbar).not.toBeNull();
     expect(target).not.toBeNull();
-    // The page really scrolled, and the heading starts below the toolbar rather than behind it.
+    // The page really scrolled, the toolbar is still pinned to the top, and the
+    // heading starts below it rather than behind it.
     expect(await admin.page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    expect(Math.abs(toolbar!.y)).toBeLessThanOrEqual(1);
     expect(target!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height);
   } finally {
     await admin.context.close();
+  }
+});
+
+test("without JavaScript, a pasted parent list previews and a changed input hides the old preview", async ({ browser }, testInfo) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: testInfo.project.use.viewport ?? undefined,
+    hasTouch: testInfo.project.use.hasTouch ?? false,
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    await signInAs(context, "admin@example.test");
+    const page = await context.newPage();
+    await page.goto("/admin/allowlist");
+    // ACMA's fictional mobiles only. No file chosen: the pasted list is used.
+    await page.locator("#pasted").fill("0491 570 158\n+61 491 570 159");
+    await page.getByRole("button", { name: "Preview pasted numbers" }).click();
+    const preview = page.getByTestId("allowlist-preview");
+    await expect(preview).toBeVisible();
+    await expect(preview.getByTestId("preview-unique")).toHaveText("2");
+    await expect(page.locator(".allowlist-nojs-stale")).toBeHidden();
+    await capture(page, testInfo, "15b-admin-allowlist-nojs-preview", "Parent list preview without JavaScript, from pasted numbers");
+
+    // Changing an input after the preview hides it until Preview runs again.
+    await page.locator("#phoneColumn").fill("Mobile");
+    await expect(preview).toBeHidden();
+    await expect(page.locator(".allowlist-nojs-stale")).toBeVisible();
+    await capture(page, testInfo, "15c-admin-allowlist-nojs-stale", "Without JavaScript, a changed input hides the old preview");
+  } finally {
+    await context.close();
   }
 });
 

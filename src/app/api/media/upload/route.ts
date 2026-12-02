@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { requireViewer } from "@/lib/auth/viewer";
+import { requireEmailViewer } from "@/lib/auth/viewer";
 import { getDb } from "@/lib/db/pool";
 import { AppError } from "@/lib/errors";
 import { json, route } from "@/lib/http";
@@ -13,7 +13,7 @@ import { MEDIA_UPLOAD_MAX_BYTES, parseMediaSlot, uploadMedia } from "@/lib/listi
  */
 export const POST = route(async (request: Request) => {
   const db = getDb();
-  const viewer = await requireViewer(db, request.headers);
+  const viewer = await requireEmailViewer(db, request.headers);
   const url = new URL(request.url);
   const contentType = request.headers.get("content-type") ?? "";
 

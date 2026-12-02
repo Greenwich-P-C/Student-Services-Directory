@@ -13,22 +13,36 @@ import { POST as entitlementRoute } from "@/app/api/admin/entitlements/route";
 import { GET as adminListingsRoute } from "@/app/api/admin/listings/route";
 import { addAdmin, listAdmins, removeAdmin } from "@/lib/admin/admins";
 import {
-  addAllowlistEmail,
+  addAllowlistPhone,
   allowlistCount,
   allowlistFingerprint,
   parseAllowlistCsv,
-  removeAllowlistEmail,
+  parsePastedPhones,
+  removeAllowlistPhone,
   replaceAllowlist,
   requirePreviewFingerprint,
+  replaceAllowlistHashes,
 } from "@/lib/admin/allowlist";
 import { createCategory, deleteCategory, listCategories, renameCategory } from "@/lib/admin/categories";
 import { recordEntitlement } from "@/lib/admin/entitlements";
-import { hashEmail } from "@/lib/email-hash";
+import { hashPhone } from "@/lib/phone";
+import { FICTIONAL_MOBILES } from "@/lib/seed";
 import { createListing, submitRevision } from "@/lib/listings/editor";
 import { approveRevision } from "@/lib/admin/approvals";
 import { getPublicListing } from "@/lib/listings/public";
 import { setupTestDb } from "./helpers/db";
-import { ADMIN, cookieFor, listingInput, makeAdmin, makeCategory, makeVisibleListing, NOW, params, request } from "./helpers/fixtures";
+import {
+  ADMIN,
+  cookieFor,
+  listingInput,
+  makeAdmin,
+  makeCategory,
+  makeVisibleListing,
+  NOW,
+  params,
+  phoneCookieFor,
+  request,
+} from "./helpers/fixtures";
 
 const db = setupTestDb();
 
@@ -52,8 +66,9 @@ describe("admin access", () => {
 
   it("refuses every admin API to anonymous users (401) and non-admins (403)", async () => {
     await makeAdmin(db.pool);
-    await addAllowlistEmail(db.pool, "parent@example.test");
-    const parent = await cookieFor(db.pool, "parent@example.test");
+    await addAllowlistPhone(db.pool, FICTIONAL_MOBILES[0]);
+    const parent = await phoneCookieFor(db.pool, FICTIONAL_MOBILES[0]);
+    const business = await cookieFor(db.pool, "owner@example.test");
     const files = await adminRouteFiles();
     expect(files.length).toBeGreaterThanOrEqual(7);
     let checked = 0;
@@ -66,7 +81,9 @@ describe("admin access", () => {
         const anon = await handler(request(method, "/api/admin/x", { body: {} }), ctx);
         expect(anon.status, `${method} ${file} anonymous`).toBe(401);
         const nonAdmin = await handler(request(method, "/api/admin/x", { body: {}, cookie: parent }), ctx);
-        expect(nonAdmin.status, `${method} ${file} non-admin`).toBe(403);
+        expect(nonAdmin.status, `${method} ${file} WhatsApp parent`).toBe(403);
+        const owner = await handler(request(method, "/api/admin/x", { body: {}, cookie: business }), ctx);
+        expect(owner.status, `${method} ${file} business`).toBe(403);
         checked++;
       }
     }
@@ -270,97 +287,119 @@ describe("categories and admins", () => {
   });
 });
 
-/** Synthetic family-form export: invented children, classes and phone numbers. */
+/**
+ * Synthetic family-form export: invented children and classes, example.test
+ * emails and ACMA's fictional mobile numbers.
+ */
 const FAMILY_FORM_CSV = [
-  "Timestamp,Email address,Child's name,Class,Parent phone,Consent",
-  '2026/02/01 9:00:00 AM AEDT,Parent.One@Example.test,Kid Alpha,3B,0400 000 001,Yes',
-  '2026/02/01 9:05:00 AM AEDT,parent.one@example.test,Kid Beta,1A,0400 000 001,Yes',
-  '2026/02/01 9:10:00 AM AEDT,  PARENT.TWO@example.test ,"Kid Gamma, Jr",KB,0400 000 002,Yes',
-  "2026/02/01 9:15:00 AM AEDT,not-an-email,Kid Delta,2C,0400 000 003,Yes",
-  "2026/02/01 9:20:00 AM AEDT,,Kid Epsilon,4D,0400 000 004,Yes",
+  "Timestamp,Email address,Child's name,Class,Parent mobile,Consent",
+  "2026/02/01 9:00:00 AM AEDT,parent.one@example.test,Kid Alpha,3B,0491 570 006,Yes",
+  "2026/02/01 9:05:00 AM AEDT,parent.one@example.test,Kid Beta,1A,+61 491 570 006,Yes",
+  '2026/02/01 9:10:00 AM AEDT,parent.two@example.test,"Kid Gamma, Jr",KB,491570156,Yes',
+  "2026/02/01 9:15:00 AM AEDT,parent.three@example.test,Kid Delta,2C,not a number,Yes",
+  "2026/02/01 9:20:00 AM AEDT,parent.four@example.test,Kid Epsilon,4D,,Yes",
 ].join("\n");
 
-describe("allowlist CSV import", () => {
-  it("stores one hash per lowercased email and nothing from the other columns", async () => {
+const [P1, P2, P3, P4, P5, P6] = FICTIONAL_MOBILES;
+
+describe("parent list import", () => {
+  it("stores one hash per number and nothing from the other columns", async () => {
     const parsed = parseAllowlistCsv(FAMILY_FORM_CSV);
     expect(parsed).toEqual({
-      column: "Email address",
-      emails: ["parent.one@example.test", "parent.two@example.test"],
+      column: "Parent mobile",
+      phones: ["+61491570006", "+61491570156"],
       rowsRead: 5,
       duplicatesCollapsed: 1,
       invalidSkipped: 1,
     });
-    const result = await replaceAllowlist(db.pool, parsed.emails);
+    const result = await replaceAllowlist(db.pool, parsed.phones);
     expect(result).toEqual({ added: 2, removed: 0, total: 2 });
 
-    // Only the keyed hash of the lowercased email is stored.
-    const { rows } = await db.pool.query("SELECT * FROM allowlist_emails");
-    expect(sortHex(rows.map((r) => r.email_hash))).toEqual(
-      sortHex(["parent.one@example.test", "parent.two@example.test"].map((e) => hashEmail(e))),
-    );
+    // Only the keyed hash of each number is stored.
+    const { rows } = await db.pool.query("SELECT * FROM allowlist_phones");
+    expect(sortHex(rows.map((r) => r.phone_hash))).toEqual(sortHex(["+61491570006", "+61491570156"].map((p) => hashPhone(p))));
     expect(rows.every((r) => Object.keys(r).length === 1)).toBe(true);
-    expect(Buffer.compare(hashEmail("Parent.One@Example.test"), hashEmail("parent.one@example.test"))).toBe(0);
-    // Nothing from the child-data columns reached the database.
+    // Nothing from the other columns, nor the numbers themselves, reached the database.
     const dump = await db.pool.query(
       `SELECT string_agg(t::text, ' ') AS all FROM (
-         SELECT row_to_json(a)::text AS t FROM allowlist_emails a
+         SELECT row_to_json(a)::text AS t FROM allowlist_phones a
          UNION ALL SELECT row_to_json(x)::text FROM (SELECT * FROM likes) x) s`,
     );
-    for (const secret of ["Kid", "3B", "1A", "KB", "0400", "parent.one", "@example"]) {
+    for (const secret of ["Kid", "3B", "1A", "KB", "0491", "491570", "parent.one", "@example"]) {
       expect(String(dump.rows[0].all)).not.toContain(secret);
     }
   });
 
-  it("asks which column to use when more than one looks like an email", () => {
-    const csv = "Email address,Second parent email,Child\na@example.test,b@example.test,Kid";
-    expect(() => parseAllowlistCsv(csv)).toThrow(/More than one email column/);
-    expect(parseAllowlistCsv(csv, "Second parent email").emails).toEqual(["b@example.test"]);
-    expect(() => parseAllowlistCsv("Name,Class\nKid,3B")).toThrow(/No email column/);
+  it("reads a pasted WhatsApp member list, ignoring names", () => {
+    const pasted = ["‪+61 491 570 006‬", "Alex Example: 0491 570 156", "~ Sam +61491570006", "Group admin", "12345"].join("\n");
+    expect(parsePastedPhones(pasted)).toEqual({
+      column: "Pasted list",
+      phones: ["+61491570006", "+61491570156"],
+      rowsRead: 5,
+      duplicatesCollapsed: 1,
+      invalidSkipped: 0,
+    });
+    expect(() => parsePastedPhones("no numbers here")).toThrow(/No phone numbers/);
   });
 
-  it("refuses a file with no valid emails instead of clearing the list", async () => {
-    await replaceAllowlist(db.pool, ["keep@example.test"]);
-    expect(() => parseAllowlistCsv("Email address,Child\nnot-an-email,Kid\n,Kid")).toThrow(/No valid email/);
+  it("replaces the list from preview-time hashes, dropping anything that isn't a hash", async () => {
+    await replaceAllowlist(db.pool, [P1]);
+    const hex = [P2, P3].map((p) => hashPhone(p).toString("hex"));
+    expect(await replaceAllowlistHashes(db.pool, [...hex, hex[0]!, "+61491570006", "zz"])).toEqual({ added: 2, removed: 1, total: 2 });
+    const { rows } = await db.pool.query("SELECT phone_hash FROM allowlist_phones");
+    expect(sortHex(rows.map((r) => r.phone_hash))).toEqual([...hex].sort());
+    await expect(replaceAllowlistHashes(db.pool, ["not-a-hash"])).rejects.toMatchObject({ code: "bad_request" });
+    expect(await allowlistCount(db.pool)).toBe(2);
+  });
+
+  it("asks which column to use when more than one looks like a phone", () => {
+    const csv = "Mobile,Second parent mobile,Child\n0491 570 006,0491 570 156,Kid";
+    expect(() => parseAllowlistCsv(csv)).toThrow(/More than one phone column/);
+    expect(parseAllowlistCsv(csv, "Second parent mobile").phones).toEqual(["+61491570156"]);
+    expect(() => parseAllowlistCsv("Name,Class\nKid,3B")).toThrow(/No phone column/);
+  });
+
+  it("refuses a file with no valid numbers instead of clearing the list", async () => {
+    await replaceAllowlist(db.pool, [P1]);
+    expect(() => parseAllowlistCsv("Mobile,Child\nnot-a-number,Kid\n,Kid")).toThrow(/No valid phone/);
     await expect(replaceAllowlist(db.pool, [])).rejects.toMatchObject({ code: "bad_request" });
-    expect((await db.pool.query("SELECT email_hash FROM allowlist_emails")).rows).toEqual([
-      { email_hash: hashEmail("keep@example.test") },
-    ]);
+    expect((await db.pool.query("SELECT phone_hash FROM allowlist_phones")).rows).toEqual([{ phone_hash: hashPhone(P1) }]);
   });
 
   it("leaves exactly one list when two uploads run at once", async () => {
-    const a = ["a1@example.test", "a2@example.test"];
-    const b = ["b1@example.test", "b2@example.test"];
+    const a = [P1, P2];
+    const b = [P3, P4];
     await Promise.all([replaceAllowlist(db.pool, a), replaceAllowlist(db.pool, b)]);
-    const { rows } = await db.pool.query("SELECT email_hash FROM allowlist_emails");
-    const stored = JSON.stringify(sortHex(rows.map((r) => r.email_hash)));
-    expect([a, b].map((list) => JSON.stringify(sortHex(list.map((e) => hashEmail(e)))))).toContain(stored);
+    const { rows } = await db.pool.query("SELECT phone_hash FROM allowlist_phones");
+    const stored = JSON.stringify(sortHex(rows.map((r) => r.phone_hash)));
+    expect([a, b].map((list) => JSON.stringify(sortHex(list.map((p) => hashPhone(p)))))).toContain(stored);
   });
 
   it("a single add racing an upload never leaves the upload's result short of or beyond the file", async () => {
-    const file = ["f1@example.test", "f2@example.test"];
-    for (let i = 0; i < 5; i++) {
-      await replaceAllowlist(db.pool, ["old@example.test"]);
-      const late = `late${i}@example.test`;
-      const [upload] = await Promise.all([replaceAllowlist(db.pool, file), addAllowlistEmail(db.pool, late)]);
-      const { rows } = await db.pool.query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
-      const stored = sortHex(rows.map((r) => r.email_hash));
+    const file = [P1, P2];
+    const lates = FICTIONAL_MOBILES.slice(8, 13);
+    for (const late of lates) {
+      await replaceAllowlist(db.pool, [P6]);
+      const [upload] = await Promise.all([replaceAllowlist(db.pool, file), addAllowlistPhone(db.pool, late)]);
+      const { rows } = await db.pool.query<{ phone_hash: Buffer }>("SELECT phone_hash FROM allowlist_phones");
+      const stored = sortHex(rows.map((r) => r.phone_hash));
       // Either the add ran first (and the upload removed it) or after (and it stays).
-      const uploadOnly = sortHex(file.map((e) => hashEmail(e)));
-      const uploadThenAdd = sortHex([...file, late].map((e) => hashEmail(e)));
+      const uploadOnly = sortHex(file.map((p) => hashPhone(p)));
+      const uploadThenAdd = sortHex([...file, late].map((p) => hashPhone(p)));
       expect([JSON.stringify(uploadOnly), JSON.stringify(uploadThenAdd)]).toContain(JSON.stringify(stored));
       expect(upload.total).toBe(2);
     }
   });
 
   it("an upload removes everyone missing from the file; single adds and removes work in between", async () => {
-    await replaceAllowlist(db.pool, ["a@example.test", "b@example.test"]);
-    await addAllowlistEmail(db.pool, " C@Example.test ");
-    await expect(addAllowlistEmail(db.pool, "c@example.test")).rejects.toMatchObject({ code: "conflict" });
-    await removeAllowlistEmail(db.pool, "a@example.test");
-    await expect(removeAllowlistEmail(db.pool, "a@example.test")).rejects.toMatchObject({ code: "not_found" });
-    await expect(addAllowlistEmail(db.pool, "not-an-email")).rejects.toMatchObject({ code: "bad_request" });
+    await replaceAllowlist(db.pool, [P1, P2]);
+    await addAllowlistPhone(db.pool, " 0491 570 157 ");
+    await expect(addAllowlistPhone(db.pool, "+61491570157")).rejects.toMatchObject({ code: "conflict" });
+    await removeAllowlistPhone(db.pool, P1);
+    await expect(removeAllowlistPhone(db.pool, P1)).rejects.toMatchObject({ code: "not_found" });
+    await expect(addAllowlistPhone(db.pool, "not-a-number")).rejects.toMatchObject({ code: "bad_request" });
     expect(await allowlistCount(db.pool)).toBe(2);
-    expect(await replaceAllowlist(db.pool, ["c@example.test", "d@example.test"])).toEqual({ added: 1, removed: 1, total: 2 });
+    expect(await replaceAllowlist(db.pool, [P3, P5])).toEqual({ added: 1, removed: 1, total: 2 });
   });
 
   it("imports through the admin route, with a dry run that stores nothing", async () => {
@@ -372,38 +411,37 @@ describe("allowlist CSV import", () => {
       const dry = await allowlistRoute(
         request("POST", "/api/admin/allowlist", { cookie, body: { csv: FAMILY_FORM_CSV, dryRun: true } }),
       );
-      expect(await dry.json()).toMatchObject({ dryRun: true, uniqueEmails: 2, duplicatesCollapsed: 1 });
-      expect((await db.pool.query("SELECT 1 FROM allowlist_emails")).rows).toHaveLength(0);
+      expect(await dry.json()).toMatchObject({ dryRun: true, uniquePhones: 2, duplicatesCollapsed: 1 });
+      expect((await db.pool.query("SELECT 1 FROM allowlist_phones")).rows).toHaveLength(0);
 
-      // An old-style additive request is refused instead of replacing the list.
-      for (const legacy of [{ mode: "add" }, { year: 2026 }, { year: 2026, mode: "replace" }]) {
+      // Old-style yearly, additive or email requests are refused instead of reinterpreted.
+      for (const legacy of [{ mode: "add" }, { year: 2026 }, { year: 2026, mode: "replace" }, { emailColumn: "Email address" }]) {
         const refused = await allowlistRoute(
           request("POST", "/api/admin/allowlist", { cookie, body: { csv: FAMILY_FORM_CSV, ...legacy } }),
         );
         expect(refused.status).toBe(400);
       }
-      expect((await db.pool.query("SELECT 1 FROM allowlist_emails")).rows).toHaveLength(0);
+      expect((await db.pool.query("SELECT 1 FROM allowlist_phones")).rows).toHaveLength(0);
 
       const real = await allowlistRoute(request("POST", "/api/admin/allowlist", { cookie, body: { csv: FAMILY_FORM_CSV } }));
       expect(await real.json()).toMatchObject({ ok: true, added: 2, total: 2 });
 
-      // Single-email requests aimed at a yearly list are refused too.
+      const pasted = await allowlistRoute(
+        request("POST", "/api/admin/allowlist", { cookie, body: { pasted: `${P1}\n${P3}`, dryRun: true } }),
+      );
+      expect(await pasted.json()).toMatchObject({ dryRun: true, column: "Pasted list", uniquePhones: 2 });
+
       expect(
-        (await removeOneRoute(request("DELETE", "/api/admin/allowlist", { cookie, body: { year: 2025, email: "parent.one@example.test" } })))
-          .status,
+        (await removeOneRoute(request("DELETE", "/api/admin/allowlist", { cookie, body: { year: 2025, phone: P1 } }))).status,
       ).toBe(400);
       expect(
-        (await addOneRoute(request("PUT", "/api/admin/allowlist", { cookie, body: { year: 2025, email: "x@example.test" } }))).status,
+        (await addOneRoute(request("PUT", "/api/admin/allowlist", { cookie, body: { email: "x@example.test" } }))).status,
       ).toBe(400);
       expect(await allowlistCount(db.pool)).toBe(2);
 
-      const added = await addOneRoute(
-        request("PUT", "/api/admin/allowlist", { cookie, body: { email: "late.joiner@example.test" } }),
-      );
+      const added = await addOneRoute(request("PUT", "/api/admin/allowlist", { cookie, body: { phone: P4 } }));
       expect(added.status).toBe(201);
-      const removed = await removeOneRoute(
-        request("DELETE", "/api/admin/allowlist", { cookie, body: { email: "parent.one@example.test" } }),
-      );
+      const removed = await removeOneRoute(request("DELETE", "/api/admin/allowlist", { cookie, body: { phone: "0491 570 006" } }));
       expect(removed.status).toBe(200);
       expect(await (await countRoute(request("GET", "/api/admin/allowlist", { cookie }))).json()).toEqual({ total: 2 });
     } finally {
@@ -411,14 +449,17 @@ describe("allowlist CSV import", () => {
     }
   });
 
+
   it("refuses a stale allowlist replacement when the list changed after preview", async () => {
-    await replaceAllowlist(db.pool, ["parent.one@example.test"]);
+    await replaceAllowlist(db.pool, [P1]);
     const previewFingerprint = await allowlistFingerprint(db.pool);
+    const previewHashes = [P1].map((p) => hashPhone(p).toString("hex"));
 
     // Another admin adds a parent before the first admin confirms their preview.
-    await addAllowlistEmail(db.pool, "late.joiner@example.test");
+    await addAllowlistPhone(db.pool, P2);
 
-    await expect(replaceAllowlist(db.pool, ["parent.one@example.test"], previewFingerprint)).rejects.toMatchObject({
+    await expect(replaceAllowlist(db.pool, [P1], previewFingerprint)).rejects.toMatchObject({ code: "conflict" });
+    await expect(replaceAllowlistHashes(db.pool, previewHashes, previewFingerprint)).rejects.toMatchObject({
       code: "conflict",
     });
     // The newly added parent is still on the list.
@@ -426,7 +467,7 @@ describe("allowlist CSV import", () => {
 
     // Re-previewing picks up the current fingerprint and succeeds.
     const freshFingerprint = await allowlistFingerprint(db.pool);
-    expect(await replaceAllowlist(db.pool, ["parent.one@example.test"], freshFingerprint)).toEqual({
+    expect(await replaceAllowlistHashes(db.pool, previewHashes, freshFingerprint)).toEqual({
       added: 0,
       removed: 1,
       total: 1,
@@ -434,7 +475,7 @@ describe("allowlist CSV import", () => {
   });
 
   it("makes the confirm step carry its preview fingerprint", async () => {
-    await replaceAllowlist(db.pool, ["parent.one@example.test"]);
+    await replaceAllowlist(db.pool, [P1]);
     const fingerprint = await allowlistFingerprint(db.pool);
     expect(requirePreviewFingerprint(`  ${fingerprint}\n`)).toBe(fingerprint);
     for (const missing of ["", "   ", "not-a-fingerprint", fingerprint.toUpperCase(), fingerprint.slice(1)]) {

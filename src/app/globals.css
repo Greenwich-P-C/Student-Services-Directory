@@ -589,6 +589,8 @@ input[type="file"]::file-selector-button:hover {
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
 .check input { width: 20px; height: 20px; margin-top: 2px; flex: none; accent-color: var(--royal); }
 .row-2 { display: grid; gap: 14px; align-items: start; }
+/* Grid children default to their content's width; let long labels and file inputs shrink on phones. */
+.form > *, .stack > *, .row-2 > *, .field > * { min-width: 0; }
 .box {
   background: var(--card);
   border: 1px solid #c9bda1;
@@ -1182,4 +1184,17 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* WhatsApp sign-in: the code a parent sends. */
+.wa-code { font-family: var(--mono); font-size: 34px; font-weight: 700; letter-spacing: 0.12em; color: var(--ink); margin: 0; }
+.wa-qr { margin: 0; display: grid; gap: 8px; justify-items: start; }
+.wa-qr svg { display: block; width: 184px; height: 184px; border: 1px solid var(--line); border-radius: 8px; }
+.wa-qr figcaption { font-size: 13px; color: var(--muted); max-width: 34ch; }
+/*
+ * Phones and touch-only tablets open WhatsApp from the button instead. Judged
+ * by input, not width, so a narrow desktop window still gets the QR code.
+ */
+@media (hover: none) and (pointer: coarse) {
+  .wa-qr { display: none; }
 }

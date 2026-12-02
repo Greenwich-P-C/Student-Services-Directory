@@ -8,13 +8,14 @@
  * Tiers, entitlements, payments and likes are made up. Every listing is a real
  * provider, so nothing invented appears on the prototype.
  *
- * Family data is always synthetic: admins, parent emails, the allowlist and
- * likes use example.test, and business sign-in accounts use
- * owners.example.test, so no real address can sign in.
+ * Family data is always synthetic: admins use example.test, business sign-in
+ * accounts use owners.example.test, and parent phone numbers (the allowlist
+ * and likes) come from the mobile numbers ACMA reserves for fiction, so no
+ * real person can sign in.
  */
 import type pg from "pg";
 import { approveRevision } from "@/lib/admin/approvals";
-import { hashEmail } from "@/lib/email-hash";
+import { hashPhone } from "@/lib/phone";
 import { createListing, submitRevision } from "@/lib/listings/editor";
 import type { ListingRecord, SessionRecord } from "@/lib/listings/editor";
 import { CHOIR_SAMPLE_VENUES, UNSTATED_SAMPLE_VENUE } from "@/lib/listings/session-location";
@@ -343,11 +344,23 @@ const LISTINGS: SeedListing[] = [
   },
 ];
 
+/**
+ * Mobile numbers the Australian Communications and Media Authority reserves
+ * for use in fiction: single numbers from its published list, not a whole
+ * range. They never reach a real person, so seeds, fixtures and docs use only
+ * these. https://www.acma.gov.au/phone-numbers-use-tv-shows-films-and-creative-works
+ */
+export const FICTIONAL_MOBILES = [
+  "+61491570006", "+61491570156", "+61491570157", "+61491570158", "+61491570159", "+61491570110",
+  "+61491570313", "+61491570737", "+61491571266", "+61491571491", "+61491571804", "+61491572549",
+  "+61491572665", "+61491572983", "+61491573770", "+61491573087",
+] as const;
+
 /** Parents on the list of current parents, and one who has dropped off it. */
 export const SEED_PARENTS = {
-  current: ["parent1@example.test", "parent2@example.test", "parent3@example.test", "parent4@example.test", "parent5@example.test"],
+  current: FICTIONAL_MOBILES.slice(0, 5) as string[],
   /** Liked a listing, then dropped off the list, so the like doesn't count. */
-  removed: ["parent6@example.test"],
+  removed: [FICTIONAL_MOBILES[5]] as string[],
 };
 
 export interface SeedSummary {
@@ -396,22 +409,24 @@ export async function seedSynthetic(db: pg.Pool, now: Date = new Date()): Promis
     }
   }
 
-  await db.query("INSERT INTO allowlist_emails (email_hash) SELECT unnest($1::bytea[])", [
-    SEED_PARENTS.current.map((e) => hashEmail(e)),
+  await db.query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [
+    SEED_PARENTS.current.map((p) => hashPhone(p)),
   ]);
 
+  const [parent1, parent2, parent3, parent4] = SEED_PARENTS.current as [string, string, string, string];
   const likes: [string, string][] = [
-    ["Kids! Multi-Sport Academy", "parent1@example.test"],
-    ["Kids! Multi-Sport Academy", "parent2@example.test"],
-    ["Kids! Multi-Sport Academy", "parent3@example.test"],
-    ["Kids! Multi-Sport Academy", "parent6@example.test"], // not counted: no longer on the list
-    ["St Giles Friday Kids", "parent1@example.test"],
-    ["Keyboard Lessons (learnmusicatschool.com.au)", "parent4@example.test"],
+    ["Kids! Multi-Sport Academy", parent1],
+    ["Kids! Multi-Sport Academy", parent2],
+    ["Kids! Multi-Sport Academy", parent3],
+    ["Kids! Multi-Sport Academy", SEED_PARENTS.removed[0]!], // not counted: no longer on the list
+    ["St Giles Friday Kids", parent1],
+    ["Keyboard Lessons (learnmusicatschool.com.au)", parent4],
   ];
-  for (const [name, email] of likes) {
-    await db.query("INSERT INTO likes (listing_id, email_hash, created_at) VALUES ($1, $2, $3)", [
+  for (const [name, phone] of likes) {
+    // email_hash carries the phone hash too, for the original key (see 0013).
+    await db.query("INSERT INTO likes (listing_id, phone_hash, email_hash, created_at) VALUES ($1, $2, $2, $3)", [
       listings[name],
-      hashEmail(email),
+      hashPhone(phone),
       now,
     ]);
   }
@@ -496,7 +511,9 @@ export async function seedMissingSynthetic(db: pg.Pool, now: Date = new Date()):
 
 export const SEED_TABLES = [
   "likes",
-  "allowlist_emails",
+  "allowlist_phones",
+  "whatsapp_sign_ins",
+  "whatsapp_reply_quota",
   "entitlements",
   "sessions",
   "listings",

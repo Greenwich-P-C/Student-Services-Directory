@@ -8,13 +8,13 @@ import { WWCC_CONDITION_TEXT } from "@/lib/copy";
 import { isAppError } from "@/lib/errors";
 import { getOwnListing } from "@/lib/listings/editor";
 import { TIER_PRICES_AUD } from "@/lib/payments/pay-url";
-import { requireSignedIn } from "@/lib/page";
+import { requireEmailSignedIn } from "@/lib/page";
 
 export const metadata: Metadata = { title: "Edit listing" };
 
 export default async function EditListingPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { db, viewer } = await requireSignedIn(`/business/listings/${id}`);
+  const { db, viewer } = await requireEmailSignedIn(`/business/listings/${id}`);
   let listing;
   try {
     listing = await getOwnListing(db, viewer.email, id);
