@@ -39,9 +39,9 @@ gh api repos/$REPO/rulesets/28375446 > ruleset-before.json
 gh api repos/$REPO/branches/main/protection > classic-before.json   # 404 "Branch not protected" means no classic rule
 gh api "repos/$REPO/rulesets?includes_parents=true" --jq '.[] | {id, name, enforcement, source_type}'
 gh api repos/$REPO/rules/branches/main > rules-before.json
-gh api graphql -f query='query { repository(owner: "Greenwich-P-C", name: "Student-Services-Directory") {
-  branchProtectionRules(first: 20) { nodes { pattern requiresDeployments requiredDeploymentEnvironments } } } }' \
-  > classic-rules.json
+CLASSIC_QUERY='query { repository(owner: "Greenwich-P-C", name: "Student-Services-Directory") {
+  branchProtectionRules(first: 20) { nodes { pattern requiresDeployments requiredDeploymentEnvironments } } } }'
+gh api graphql -f query="$CLASSIC_QUERY" > classic-rules.json
 ```
 
 `classic-rules.json` lists every classic rule pattern, and whether it requires deployments, which the REST response does not show.
@@ -174,12 +174,16 @@ Classic protection stays until all of these hold. Record each result in #12.
 
 4. The owner approves the removal in #12, after reading the results above.
 
-Settings can change while the approval waits. So the deletion first checks that both layers still look as they did when approved: classic protection is unchanged, the ruleset has not been edited since the Phase 1 readback, and the gate still passes. If any check fails, the chain stops before `DELETE`. Read both layers again and repeat the comparison.
+Settings can change while the approval waits. So the deletion first checks that both layers still look as they did when approved: both classic reads are unchanged, the ruleset has not been edited since the Phase 1 readback, and the gate still passes. Each read must succeed and the timestamps must be present. If any check fails, the chain stops before `DELETE`. Read both layers again and repeat the comparison.
 
 ```sh
 gh api repos/$REPO/branches/main/protection > classic-now.json \
   && diff <(jq -S . classic-before.json) <(jq -S . classic-now.json) \
-  && [ "$(gh api repos/$REPO/rulesets/28375446 --jq .updated_at)" = "$(jq -r .updated_at after-phase1.json)" ] \
+  && gh api graphql -f query="$CLASSIC_QUERY" > classic-rules-now.json \
+  && diff <(jq -S . classic-rules.json) <(jq -S . classic-rules-now.json) \
+  && RULESET_NOW=$(gh api repos/$REPO/rulesets/28375446 --jq .updated_at) \
+  && RULESET_APPROVED=$(jq -er .updated_at after-phase1.json) \
+  && [ -n "$RULESET_NOW" ] && [ "$RULESET_NOW" = "$RULESET_APPROVED" ] \
   && gh api repos/$REPO/rules/branches/main > rules-gate-now.json && jq -e "$GATE" rules-gate-now.json \
   && gh api -X DELETE repos/$REPO/branches/main/protection && echo deleted
 ```
