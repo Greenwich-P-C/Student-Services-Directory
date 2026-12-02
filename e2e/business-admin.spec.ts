@@ -285,14 +285,16 @@ test("a section scrolled to the top of an admin page stays clear of the sticky t
   const admin = await asAdmin(browser, testInfo);
   try {
     await admin.page.goto("/admin/allowlist");
-    const heading = admin.page.getByRole("heading", { name: "Upload the family form export" });
+    const heading = admin.page.getByRole("heading", { name: "Replace the parent list" });
     await heading.evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
     const toolbar = await admin.page.locator(".admin-toolbar").boundingBox();
     const target = await heading.boundingBox();
     expect(toolbar).not.toBeNull();
     expect(target).not.toBeNull();
-    // The page really scrolled, and the heading starts below the toolbar rather than behind it.
+    // The page really scrolled, the toolbar is still pinned to the top, and the
+    // heading starts below it rather than behind it.
     expect(await admin.page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    expect(Math.abs(toolbar!.y)).toBeLessThanOrEqual(1);
     expect(target!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height);
   } finally {
     await admin.context.close();
