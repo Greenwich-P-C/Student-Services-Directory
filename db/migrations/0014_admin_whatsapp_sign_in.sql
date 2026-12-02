@@ -3,9 +3,15 @@
 -- and records the admin's email against approvals and payments. The admin
 -- list gains an optional WhatsApp number, stored like a parent's: only
 -- HMAC-SHA256(EMAIL_HASH_KEY, 'phone:' || E.164 number). A WhatsApp session
--- whose phone hash matches an admin row opens the admin console as that
--- admin. The emailed link stays as a backup sign-in for admins.
+-- for that number opens the admin console as that admin, but only if the
+-- session started after the number was set (phone_set_at), so a parent
+-- session that already existed for the number, or one from before a number
+-- was cleared and set again, never gains admin rights. The emailed link
+-- stays as a backup sign-in for admins.
 --
--- Expand-only: one nullable column. The previous build never reads it.
+-- Expand-only: two nullable columns. The previous build never reads them.
 
-ALTER TABLE admins ADD COLUMN phone_hash bytea UNIQUE CHECK (octet_length(phone_hash) = 32);
+ALTER TABLE admins
+  ADD COLUMN phone_hash bytea UNIQUE CHECK (octet_length(phone_hash) = 32),
+  ADD COLUMN phone_set_at timestamptz,
+  ADD CONSTRAINT admins_phone_set_together CHECK ((phone_hash IS NULL) = (phone_set_at IS NULL));

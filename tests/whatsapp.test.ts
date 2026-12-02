@@ -150,7 +150,7 @@ describe("WhatsApp sign-in", () => {
     const result = await collectWhatsAppSignIn(db.pool, started.cookie, NOW);
     expect(result.status).toBe("signed-in");
     if (result.status !== "signed-in") return;
-    expect(await sessionIdentity(db.pool, result.sessionSecret, NOW)).toEqual({ kind: "phone", phoneHash: hashPhone(PARENT) });
+    expect(await sessionIdentity(db.pool, result.sessionSecret, NOW)).toEqual({ kind: "phone", phoneHash: hashPhone(PARENT), createdAt: NOW });
     // A phone session has no email, and the email reader refuses it.
     expect(await sessionEmail(db.pool, result.sessionSecret, NOW)).toBeNull();
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "expired" });

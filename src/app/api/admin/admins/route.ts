@@ -1,4 +1,4 @@
-import { addAdmin, listAdmins, removeAdmin } from "@/lib/admin/admins";
+import { addAdmin, adminCaller, listAdmins, removeAdmin } from "@/lib/admin/admins";
 import { requireAdmin } from "@/lib/auth/viewer";
 import { getDb } from "@/lib/db/pool";
 import { json, readJson, route } from "@/lib/http";
@@ -22,6 +22,6 @@ export const DELETE = route(async (request: Request) => {
   const db = getDb();
   const admin = await requireAdmin(db, request.headers);
   const body = (await readJson(request)) as { email?: unknown };
-  await removeAdmin(db, admin.adminEmail, body.email);
+  await removeAdmin(db, adminCaller(admin), body.email);
   return json({ ok: true });
 });

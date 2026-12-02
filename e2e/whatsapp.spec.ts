@@ -11,8 +11,8 @@ test("a parent signs in by sending a code from WhatsApp, then likes", async ({ p
   await page.goto(`/listings/${id}`);
   await page.getByRole("link", { name: "Sign in to like" }).click();
   await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=/);
-  await page.getByRole("button", { name: "Get a sign-in code" }).click();
-
+  // The code comes up by itself: no "Get a sign-in code" step with JavaScript on.
+  await expect(page.getByTestId("whatsapp-code")).toBeVisible();
   const code = await page.getByTestId("whatsapp-code").innerText();
   expect(code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
   await expect(page.getByText(`Sign me in to the directory: ${code}`)).toBeVisible();
@@ -56,7 +56,7 @@ test("WhatsApp sign-in works without JavaScript through the I've-sent-it button"
   try {
     const page = await context.newPage();
     await page.goto("/sign-in");
-    await page.getByRole("button", { name: "Sign in with WhatsApp" }).click();
+    await page.getByRole("button", { name: "Get a sign-in code" }).click();
     await expect(page.getByTestId("whatsapp-code")).toBeVisible();
     // The QR code is drawn on the server, so it is in the page without JavaScript;
     // CSS shows it on the desktop and hides it on the touch phone.
@@ -94,7 +94,6 @@ test("the QR code follows the input device, not the window width", async ({ brow
     try {
       const page = await context.newPage();
       await page.goto("/sign-in/whatsapp");
-      await page.getByRole("button", { name: "Get a sign-in code" }).click();
       await expect(page.getByTestId("whatsapp-code")).toBeVisible();
       const qr = page.getByTestId("whatsapp-qr");
       await expect(qr).toHaveCount(1);
@@ -120,8 +119,9 @@ test("an admin signed in with WhatsApp opens the admin console", async ({ page, 
   // One admin number for the run, so only one project can hold it.
   test.skip(who(testInfo) !== "desktop", "The admin WhatsApp number belongs to the desktop project.");
   await db().query(
-    `INSERT INTO admins (email, added_by, phone_hash) VALUES ('wa-admin@example.test', 'e2e', $1)
-     ON CONFLICT (email) DO UPDATE SET phone_hash = EXCLUDED.phone_hash`,
+    `INSERT INTO admins (email, added_by, phone_hash, phone_set_at)
+     VALUES ('wa-admin@example.test', 'e2e', $1, now() - interval '1 minute')
+     ON CONFLICT (email) DO UPDATE SET phone_hash = EXCLUDED.phone_hash, phone_set_at = EXCLUDED.phone_set_at`,
     [hashPhone(E2E_PHONES.admin)],
   );
   await signInAsParent(context, E2E_PHONES.admin);

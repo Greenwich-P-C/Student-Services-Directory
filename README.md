@@ -263,7 +263,8 @@ of requests can't use up the notification allowance. Raise
 
 ### WhatsApp sign-in
 
-A parent asks for a six-character code. The site shows a `wa.me` link that opens
+Signing in starts a six-character code at once (the page submits itself; without
+JavaScript the person presses "Get a sign-in code"). The site shows a `wa.me` link that opens
 WhatsApp with "Sign me in to the directory: ABC-DEF" typed in. Computers also
 get the link as a QR code, drawn on the server, to scan with a phone. Touch
 devices get only the button. When the parent sends the message, Meta posts it
@@ -291,8 +292,16 @@ sign-in table stores a keyed hash of the address, never the address itself.
 Admins sign in the same way. The Admins page holds a WhatsApp number for each
 admin, stored only as a keyed hash. A sign-in from that number opens the admin
 console as that admin, and admin writes record the admin's email as before.
-The main sign-in page shows only WhatsApp. Providers, and admins who can't use
-WhatsApp, sign in by email at `/sign-in/email`.
+Only a session started after the number was set (`admins.phone_set_at`) gets
+admin rights, so an older parent session for the number, or one from before the
+number was changed or cleared, stays ordinary. The main sign-in page shows only
+WhatsApp. Providers, and admins who can't use WhatsApp, sign in by email at
+`/sign-in/email`.
+
+A code signs in whichever browser showed it, so someone who persuades an admin
+to send a code they supplied gets an admin session. The owner accepted that
+risk (2 December 2026); the code page tells people to send only a code shown on
+their own screen.
 
 The parent list holds phone numbers. An admin replaces it on the Parent
 allowlist page from the family form's CSV export or a pasted list of the P&C

@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAdmin, clearAdminPhone, removeAdmin, setAdminPhone } from "@/lib/admin/admins";
+import { addAdmin, adminCaller, clearAdminPhone, removeAdmin, setAdminPhone } from "@/lib/admin/admins";
 import { revalidatePublicDirectory } from "@/lib/cache";
 import {
   addAllowlistPhone,
@@ -340,21 +340,23 @@ export async function deleteCategoryAction(form: FormData) {
 }
 
 export async function addAdminAction(form: FormData) {
-  const { db, viewer } = await requireAdminAction();
+  const { db, viewer, now } = await requireAdminAction();
   await attempt("/admin/admins", "Admin added.", () =>
-    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone")),
+    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone"), now),
   );
 }
 
 export async function removeAdminAction(form: FormData) {
   const { db, viewer } = await requireAdminAction();
-  await attempt("/admin/admins", "Admin removed.", () => removeAdmin(db, viewer.adminEmail, formString(form, "email")));
+  await attempt("/admin/admins", "Admin removed.", () =>
+    removeAdmin(db, adminCaller(viewer), formString(form, "email")),
+  );
 }
 
 export async function setAdminPhoneAction(form: FormData) {
-  const { db } = await requireAdminAction();
-  await attempt("/admin/admins", "WhatsApp number saved.", () =>
-    setAdminPhone(db, formString(form, "email"), formString(form, "phone")),
+  const { db, now } = await requireAdminAction();
+  await attempt("/admin/admins", "WhatsApp number saved. It works for WhatsApp sign-ins from now on.", () =>
+    setAdminPhone(db, formString(form, "email"), formString(form, "phone"), now),
   );
 }
 

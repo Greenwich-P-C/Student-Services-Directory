@@ -37,38 +37,72 @@ function isTakenNumber(error: unknown): boolean {
 
 const TAKEN_NUMBER = "That WhatsApp number already belongs to another admin.";
 
-/** Add an admin by email, optionally with the WhatsApp number they sign in with. */
-export async function addAdmin(db: Queryable, byEmail: string, rawEmail: unknown, rawPhone?: unknown): Promise<string> {
+/**
+ * Add an admin by email, optionally with the WhatsApp number they sign in
+ * with. Adding someone who is already an admin changes nothing, except that a
+ * number fills in a missing one. A different number from the one they have is
+ * refused: Change WhatsApp replaces a number.
+ */
+export async function addAdmin(
+  db: Queryable,
+  byEmail: string,
+  rawEmail: unknown,
+  rawPhone?: unknown,
+  now: Date = new Date(),
+): Promise<string> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
   const phoneHash = optionalPhoneHash(rawPhone);
+  let rows: { phone_hash: Buffer | null }[];
   try {
-    // An existing admin keeps their row; a number given here fills in a missing one only.
-    await db.query(
-      `INSERT INTO admins (email, added_by, phone_hash) VALUES ($1, $2, $3)
-       ON CONFLICT (email) DO UPDATE SET phone_hash = COALESCE(admins.phone_hash, EXCLUDED.phone_hash)`,
-      [email, byEmail, phoneHash],
-    );
+    ({ rows } = await db.query<{ phone_hash: Buffer | null }>(
+      `INSERT INTO admins (email, added_by, phone_hash, phone_set_at)
+       VALUES ($1, $2, $3::bytea, CASE WHEN $3::bytea IS NULL THEN NULL ELSE $4::timestamptz END)
+       ON CONFLICT (email) DO UPDATE
+         SET phone_hash = COALESCE(admins.phone_hash, EXCLUDED.phone_hash),
+             phone_set_at = COALESCE(admins.phone_set_at, EXCLUDED.phone_set_at)
+       RETURNING phone_hash`,
+      [email, byEmail, phoneHash, now],
+    ));
   } catch (error) {
     if (isTakenNumber(error)) throw new AppError("conflict", TAKEN_NUMBER);
     throw error;
+  }
+  const kept = rows[0]?.phone_hash ?? null;
+  if (phoneHash && !(kept && kept.equals(phoneHash))) {
+    throw new AppError(
+      "conflict",
+      "That person is already an admin with a different WhatsApp number. Use Change WhatsApp on their entry instead.",
+    );
   }
   return email;
 }
 
 /**
- * Set or replace the WhatsApp number an admin signs in with. Sessions already
- * open on the old number lose admin rights at once, because every request
- * looks the number up again.
+ * Set or replace the WhatsApp number an admin signs in with. Only WhatsApp
+ * sessions started after a new number is set get admin rights, so sessions
+ * on the old number, and earlier sessions on the new one, don't. Saving the
+ * same number again changes nothing.
  */
-export async function setAdminPhone(db: Queryable, rawEmail: unknown, rawPhone: unknown): Promise<void> {
+export async function setAdminPhone(
+  db: Queryable,
+  rawEmail: unknown,
+  rawPhone: unknown,
+  now: Date = new Date(),
+): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
   const phoneHash = optionalPhoneHash(rawPhone);
   if (!phoneHash) throw new AppError("bad_request", INVALID_PHONE);
   let rowCount: number | null;
   try {
-    ({ rowCount } = await db.query("UPDATE admins SET phone_hash = $1 WHERE email = $2", [phoneHash, email]));
+    ({ rowCount } = await db.query(
+      `UPDATE admins
+          SET phone_set_at = CASE WHEN phone_hash IS DISTINCT FROM $1::bytea THEN $3::timestamptz ELSE phone_set_at END,
+              phone_hash = $1::bytea
+        WHERE email = $2`,
+      [phoneHash, email, now],
+    ));
   } catch (error) {
     if (isTakenNumber(error)) throw new AppError("conflict", TAKEN_NUMBER);
     throw error;
@@ -80,24 +114,54 @@ export async function setAdminPhone(db: Queryable, rawEmail: unknown, rawPhone: 
 export async function clearAdminPhone(db: Queryable, rawEmail: unknown): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
-  const { rowCount } = await db.query("UPDATE admins SET phone_hash = NULL WHERE email = $1", [email]);
+  const { rowCount } = await db.query("UPDATE admins SET phone_hash = NULL, phone_set_at = NULL WHERE email = $1", [
+    email,
+  ]);
   if (!rowCount) throw new AppError("not_found", "That email isn't an admin.");
+}
+
+/** Who is asking for an admin-list change, as re-checked under its lock. */
+export interface AdminCaller {
+  email: string;
+  /** Set for a WhatsApp sign-in: the number and when the session started. */
+  phone?: { hash: Buffer; sessionCreatedAt: Date } | null;
 }
 
 /**
  * Remove an admin. Admins can't remove themselves, and removals run one at a
  * time with the remover re-checked inside the lock, so two admins removing
- * each other can't leave the list empty.
+ * each other can't leave the list empty. A remover signed in with WhatsApp
+ * must still hold that number's admin rights at that moment.
  */
-export async function removeAdmin(db: pg.Pool, byEmail: string, rawEmail: unknown): Promise<void> {
+export async function removeAdmin(db: pg.Pool, by: AdminCaller, rawEmail: unknown): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
-  if (email === byEmail) throw new AppError("conflict", "You can't remove yourself as an admin.");
+  if (email === by.email) throw new AppError("conflict", "You can't remove yourself as an admin.");
   await withTransaction(db, async (client) => {
     await client.query("LOCK TABLE admins IN SHARE ROW EXCLUSIVE MODE");
-    const { rows } = await client.query("SELECT 1 FROM admins WHERE email = $1", [byEmail]);
+    const { rows } = await client.query(
+      `SELECT 1 FROM admins
+        WHERE email = $1
+          AND ($2::bytea IS NULL OR (phone_hash = $2::bytea AND phone_set_at <= $3::timestamptz))`,
+      [by.email, by.phone?.hash ?? null, by.phone?.sessionCreatedAt ?? null],
+    );
     if (rows.length === 0) throw new AppError("forbidden", "Admins only.");
     const { rowCount } = await client.query("DELETE FROM admins WHERE email = $1", [email]);
     if (!rowCount) throw new AppError("not_found", "That email isn't an admin.");
   });
+}
+
+/** The caller of an admin-list change, from the signed-in admin. */
+export function adminCaller(viewer: {
+  adminEmail: string;
+  phoneHash: Buffer | null;
+  sessionCreatedAt: Date | null;
+}): AdminCaller {
+  return {
+    email: viewer.adminEmail,
+    phone:
+      viewer.phoneHash && viewer.sessionCreatedAt
+        ? { hash: viewer.phoneHash, sessionCreatedAt: viewer.sessionCreatedAt }
+        : null,
+  };
 }

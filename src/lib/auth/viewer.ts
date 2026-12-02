@@ -24,6 +24,8 @@ export interface Viewer {
   /** On the list of current parents, so may like. */
   isApprovedParent: boolean;
   businessId: string | null;
+  /** When a WhatsApp session started. Admin writes re-check it (see `removeAdmin`). Null for email. */
+  sessionCreatedAt: Date | null;
 }
 
 /** A business or admin signed in by email. */
@@ -46,14 +48,26 @@ export async function viewerForEmail(db: Queryable, email: string): Promise<Emai
     adminEmail: row.is_admin ? email : null,
     isApprovedParent: false,
     businessId: row.business_id,
+    sessionCreatedAt: null,
   };
 }
 
-export async function viewerForPhoneHash(db: Queryable, phoneHash: Buffer): Promise<Viewer> {
+/**
+ * A WhatsApp sign-in. It is an admin only if the number is on an admin row
+ * and the session started after that number was set: a session that already
+ * existed when the number was added, moved to another admin, or cleared and
+ * set again, never gains admin rights. Without `sessionCreatedAt` it is never
+ * an admin.
+ */
+export async function viewerForPhoneHash(
+  db: Queryable,
+  phoneHash: Buffer,
+  sessionCreatedAt: Date | null = null,
+): Promise<Viewer> {
   const { rows } = await db.query<{ is_parent: boolean; admin_email: string | null }>(
     `SELECT EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1) AS is_parent,
-            (SELECT email FROM admins WHERE phone_hash = $1) AS admin_email`,
-    [phoneHash],
+            (SELECT email FROM admins WHERE phone_hash = $1 AND phone_set_at <= $2::timestamptz) AS admin_email`,
+    [phoneHash, sessionCreatedAt],
   );
   const row = rows[0]!;
   return {
@@ -63,6 +77,7 @@ export async function viewerForPhoneHash(db: Queryable, phoneHash: Buffer): Prom
     adminEmail: row.admin_email,
     isApprovedParent: row.is_parent,
     businessId: null,
+    sessionCreatedAt,
   };
 }
 
@@ -73,7 +88,9 @@ export async function getViewer(
 ): Promise<Viewer | null> {
   const identity = await sessionIdentity(db, readCookie(headers, SESSION_COOKIE), now);
   if (!identity) return null;
-  return identity.kind === "email" ? viewerForEmail(db, identity.email) : viewerForPhoneHash(db, identity.phoneHash);
+  return identity.kind === "email"
+    ? viewerForEmail(db, identity.email)
+    : viewerForPhoneHash(db, identity.phoneHash, identity.createdAt);
 }
 
 export async function requireViewer(db: Queryable, headers: HeaderGetter, now?: Date): Promise<Viewer> {

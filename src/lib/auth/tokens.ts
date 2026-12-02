@@ -280,8 +280,14 @@ export async function createPhoneSession(
   return { secret, expiresAt };
 }
 
-/** Who a session cookie belongs to: an email (business or admin) or a phone (parent). */
-export type SessionIdentity = { kind: "email"; email: string } | { kind: "phone"; phoneHash: Buffer };
+/**
+ * Who a session cookie belongs to: an email (business or admin) or a phone
+ * (parent or admin). A phone session carries when it started, because admin
+ * rights need a session that began after the admin's number was set.
+ */
+export type SessionIdentity =
+  | { kind: "email"; email: string }
+  | { kind: "phone"; phoneHash: Buffer; createdAt: Date };
 
 export async function sessionIdentity(
   db: Queryable,
@@ -289,12 +295,12 @@ export async function sessionIdentity(
   now: Date = new Date(),
 ): Promise<SessionIdentity | null> {
   if (typeof bearer === "string" && SECRET_PATTERN.test(bearer)) {
-    const { rows } = await db.query<{ phone_hash: Buffer | null }>(
-      "SELECT phone_hash FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
+    const { rows } = await db.query<{ phone_hash: Buffer | null; created_at: Date }>(
+      "SELECT phone_hash, created_at FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
       [hashSecret(bearer), now],
     );
-    const phoneHash = rows[0]?.phone_hash;
-    return phoneHash ? { kind: "phone", phoneHash } : null;
+    const row = rows[0];
+    return row?.phone_hash ? { kind: "phone", phoneHash: row.phone_hash, createdAt: row.created_at } : null;
   }
   const email = await sessionEmail(db, bearer, now);
   return email ? { kind: "email", email } : null;
