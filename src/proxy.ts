@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
+import { sessionCookieName } from "@/lib/auth/cookies";
 import { PUBLIC_REVALIDATE_ONLY_CACHE, PUBLIC_STATIC_CDN_CACHE } from "@/lib/cache";
 import { testHooksEnabled } from "@/lib/clock";
 import { allowSearchIndexing } from "@/lib/config";
@@ -8,7 +9,6 @@ import { readSelection, SELECTION_KEYS, selectionHref } from "@/lib/listings/bro
 import {
   MAX_ISR_CATEGORY_ID,
   publishedListingId,
-  SESSION_COOKIE,
   SYDNEY_DATE_KEY_RE,
   sydneyDateKey,
 } from "@/lib/public-paths";
@@ -87,7 +87,7 @@ export function proxy(request: NextRequest) {
     return response;
   }
 
-  const hasSession = request.cookies.has(SESSION_COOKIE);
+  const hasSession = request.cookies.has(sessionCookieName());
   const hasTestClock = testHooksEnabled() && request.headers.has("x-test-now");
   const isPersonalized = hasSession || hasTestClock;
 

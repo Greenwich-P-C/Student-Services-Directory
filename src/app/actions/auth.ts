@@ -2,13 +2,13 @@
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { authCookieOptions, pendingWhatsAppCookieName, sessionCookieName } from "@/lib/auth/cookies";
 import {
   completeSignIn,
   readCookie,
   requestSignIn,
   requesterAddress,
   safeNextPath,
-  SESSION_COOKIE,
 } from "@/lib/auth/sign-in";
 import { deleteAllSessions, deleteSession } from "@/lib/auth/tokens";
 import {
@@ -19,11 +19,9 @@ import {
   signInMessageText,
   startWhatsAppSignIn,
   WHATSAPP_CODE_TTL_MS,
-  WHATSAPP_PENDING_COOKIE,
   whatsAppSimulationEnabled,
 } from "@/lib/auth/whatsapp";
 import { requestNow } from "@/lib/clock";
-import { isProduction } from "@/lib/config";
 import { getDb } from "@/lib/db/pool";
 import { isAppError } from "@/lib/errors";
 import { clearSessionCookie, formString, setSessionCookie } from "@/lib/page";
@@ -77,7 +75,7 @@ export async function startWhatsAppAction(form: FormData): Promise<void> {
   const now = requestNow(h);
   const db = getDb();
   const jar = await cookies();
-  if (await pendingWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now)) redirect(whatsAppPage(next));
+  if (await pendingWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now)) redirect(whatsAppPage(next));
   let cookie: string;
   try {
     cookie = (await startWhatsAppSignIn(db, requesterAddress(h), now)).cookie;
@@ -85,13 +83,7 @@ export async function startWhatsAppAction(form: FormData): Promise<void> {
     if (isAppError(error) && error.code === "rate_limited") redirect(whatsAppPage(next, "busy"));
     throw error;
   }
-  jar.set(WHATSAPP_PENDING_COOKIE, cookie, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: isProduction(),
-    path: "/",
-    maxAge: Math.floor(WHATSAPP_CODE_TTL_MS / 1000),
-  });
+  jar.set(pendingWhatsAppCookieName(), cookie, authCookieOptions(WHATSAPP_CODE_TTL_MS / 1000));
   redirect(whatsAppPage(next));
 }
 
@@ -102,15 +94,15 @@ export async function finishWhatsAppAction(form: FormData): Promise<void> {
   const jar = await cookies();
   const db = getDb();
   const now = requestNow(h);
-  const result = await collectWhatsAppSignIn(db, jar.get(WHATSAPP_PENDING_COOKIE)?.value, now);
+  const result = await collectWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now);
   if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
   if (result.status === "expired") {
     // The pending cookie stays: another tab may have just replaced it with
     // a new code. The waiting page's poll may have collected this one first.
-    if (await hasPhoneSession(db, jar.get(SESSION_COOKIE)?.value, now)) redirect(next);
+    if (await hasPhoneSession(db, jar.get(sessionCookieName())?.value, now)) redirect(next);
     redirect(whatsAppPage(next, "expired"));
   }
-  jar.delete(WHATSAPP_PENDING_COOKIE);
+  jar.set(pendingWhatsAppCookieName(), "", authCookieOptions(0));
   await setSessionCookie(result.sessionSecret);
   redirect(next);
 }
@@ -122,7 +114,7 @@ export async function simulateWhatsAppAction(form: FormData): Promise<void> {
   const h = await headers();
   const now = requestNow(h);
   const db = getDb();
-  const pending = await pendingWhatsAppSignIn(db, (await cookies()).get(WHATSAPP_PENDING_COOKIE)?.value, now);
+  const pending = await pendingWhatsAppSignIn(db, (await cookies()).get(pendingWhatsAppCookieName())?.value, now);
   const phone = normalizePhone(formString(form, "phone"));
   if (pending && phone) {
     await recordWhatsAppMessage(db, { from: phone.slice(1), text: signInMessageText(pending.code) }, now);
@@ -132,7 +124,7 @@ export async function simulateWhatsAppAction(form: FormData): Promise<void> {
 
 export async function signOut(): Promise<void> {
   const h = await headers();
-  await deleteSession(getDb(), readCookie(h, SESSION_COOKIE));
+  await deleteSession(getDb(), readCookie(h, sessionCookieName()));
   await clearSessionCookie();
   redirect("/");
 }
@@ -140,7 +132,7 @@ export async function signOut(): Promise<void> {
 /** Sign this account out on every device, e.g. after losing a phone. */
 export async function signOutEverywhere(): Promise<void> {
   const h = await headers();
-  await deleteAllSessions(getDb(), readCookie(h, SESSION_COOKIE), requestNow(h));
+  await deleteAllSessions(getDb(), readCookie(h, sessionCookieName()), requestNow(h));
   await clearSessionCookie();
   redirect("/");
 }

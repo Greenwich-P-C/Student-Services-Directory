@@ -33,7 +33,6 @@ export const WHATSAPP_CODE_TTL_MS = 10 * 60 * 1000;
 export const WHATSAPP_CALLER_LIMIT = 30;
 /** Refuse new codes while this many rows from the last window are stored: a cap on what a flood can store. */
 export const WHATSAPP_START_LIMIT = 5000;
-export const WHATSAPP_PENDING_COOKIE = "ssd_wa_pending";
 /** Allowed difference between Meta's clock and ours when checking a message was sent after its code. */
 export const WHATSAPP_CLOCK_SKEW_S = 60;
 
