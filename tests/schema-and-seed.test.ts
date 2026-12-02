@@ -1,9 +1,9 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { hashEmail } from "@/lib/email-hash";
+import { hashPhone } from "@/lib/phone";
 import { searchPublicListings, getPublicListing } from "@/lib/listings/public";
 import { listOwnListings } from "@/lib/listings/editor";
-import { SEED_PARENTS, seedMissingSynthetic, seedSynthetic } from "@/lib/seed";
+import { FICTIONAL_MOBILES, SEED_PARENTS, seedMissingSynthetic, seedSynthetic } from "@/lib/seed";
 import { setupTestDb } from "./helpers/db";
 import { NOW } from "./helpers/fixtures";
 
@@ -25,7 +25,7 @@ describe("schema", () => {
     expect(rows.map((r) => r.table_name)).toEqual(
       expect.arrayContaining([
         "admins",
-        "allowlist_emails",
+        "allowlist_phones",
         "auth_tokens",
         "businesses",
         "categories",
@@ -34,6 +34,7 @@ describe("schema", () => {
         "listing_revisions",
         "listings",
         "sessions",
+        "whatsapp_sign_ins",
       ]),
     );
   });
@@ -47,30 +48,36 @@ describe("schema", () => {
     }
   });
 
-  it("stores only an email hash on the allowlist, with no years", async () => {
-    expect(await columns("allowlist_emails")).toEqual(["email_hash"]);
+  it("stores only a phone hash on the parent list, with no years", async () => {
+    expect(await columns("allowlist_phones")).toEqual(["phone_hash"]);
+    expect((await db.pool.query("SELECT to_regclass('allowlist_emails') AS t")).rows[0].t).toBeNull();
   });
 
-  it("has no plain email column in parent-facing tables", async () => {
-    for (const table of ["allowlist_emails", "likes", "auth_tokens", "auth_sessions"]) {
+  it("has no plain email or phone column in parent-facing tables", async () => {
+    for (const table of ["allowlist_phones", "likes", "auth_tokens", "auth_sessions", "whatsapp_sign_ins"]) {
       expect(await columns(table)).not.toContain("email");
+      expect(await columns(table)).not.toContain("phone");
     }
   });
 
   it("has no column that could hold a WWCC number, child name, class or phone outside provider contacts", async () => {
     const { rows } = await db.pool.query(
-      "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'",
+      "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'",
     );
     const all = rows.map((r) => `${r.table_name}.${r.column_name}`);
     expect(all.filter((c) => /wwcc/.test(c))).toEqual(["listing_revisions.wwcc_condition_accepted"]);
-    expect(all.filter((c) => /child|class|phone/.test(c))).toEqual(["listing_revisions.contact_phone"]);
+    // Parent phone numbers are kept only as 32-byte keyed hashes.
+    const hashed = rows.filter((r) => r.column_name === "phone_hash");
+    expect(hashed.map((r) => r.table_name).sort()).toEqual(["allowlist_phones", "auth_sessions", "likes", "whatsapp_sign_ins"]);
+    expect(hashed.every((r) => r.data_type === "bytea")).toBe(true);
+    expect(all.filter((c) => /child|class|phone/.test(c) && !c.endsWith(".phone_hash"))).toEqual(["listing_revisions.contact_phone"]);
   });
 
   it("enforces lowercase emails in the database too", async () => {
     await expect(db.pool.query("INSERT INTO admins (email) VALUES ('Mixed@Example.test')")).rejects.toThrow();
     // A text email can't be smuggled into the hash column.
     await expect(
-      db.pool.query("INSERT INTO allowlist_emails (email_hash) VALUES (convert_to('a@example.test', 'UTF8'))"),
+      db.pool.query("INSERT INTO allowlist_phones (phone_hash) VALUES (convert_to('+61491570006', 'UTF8'))"),
     ).rejects.toThrow();
   });
 });
@@ -173,16 +180,18 @@ describe("prototype seed", () => {
       SELECT email FROM admins UNION ALL SELECT email FROM businesses`);
     // Sign-in accounts and family data never use a real address.
     for (const { email } of rows) expect(email).toMatch(/@([a-z0-9-]+\.)*example\.test$/);
-    expect(SEED_PARENTS.current.every((e) => e.endsWith("@example.test"))).toBe(true);
+    // Parent numbers are ACMA's fictional mobiles, so no real phone can sign in.
+    const fictional = new Set<string>(FICTIONAL_MOBILES);
+    expect([...SEED_PARENTS.current, ...SEED_PARENTS.removed].every((p) => fictional.has(p))).toBe(true);
     // Parent rows hold only hashes, and every one is a seeded synthetic parent.
     const parentHashes = new Set(
-      [...SEED_PARENTS.current, ...SEED_PARENTS.removed].map((e) => hashEmail(e).toString("hex")),
+      [...SEED_PARENTS.current, ...SEED_PARENTS.removed].map((p) => hashPhone(p).toString("hex")),
     );
     const { rows: hashed } = await db.pool.query(
-      "SELECT email_hash FROM allowlist_emails UNION ALL SELECT email_hash FROM likes",
+      "SELECT phone_hash FROM allowlist_phones UNION ALL SELECT phone_hash FROM likes",
     );
     expect(hashed.length).toBeGreaterThan(0);
-    for (const { email_hash } of hashed) expect(parentHashes.has(email_hash.toString("hex"))).toBe(true);
+    for (const { phone_hash } of hashed) expect(parentHashes.has(phone_hash.toString("hex"))).toBe(true);
 
     // The Scout volunteer's personal email and mobile are not used.
     const { rows: contacts } = await db.pool.query(

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getViewer, type Viewer } from "@/lib/auth/viewer";
+import { getViewer, isEmailViewer, type EmailViewer, type Viewer } from "@/lib/auth/viewer";
 import { SESSION_COOKIE } from "@/lib/auth/sign-in";
 import { SESSION_TTL_MS } from "@/lib/auth/tokens";
 import { requestNow } from "@/lib/clock";
@@ -25,11 +25,23 @@ export async function requireSignedIn(next: string) {
 }
 
 /**
+ * For business and admin pages: an email sign-in. A parent signed in with
+ * WhatsApp is sent to sign in with email instead.
+ */
+export async function requireEmailSignedIn(next: string) {
+  const ctx = await requestContext();
+  if (!isEmailViewer(ctx.viewer)) {
+    redirect(`/sign-in?next=${encodeURIComponent(next)}${ctx.viewer ? "&use=email" : ""}`);
+  }
+  return { ...ctx, viewer: ctx.viewer as EmailViewer };
+}
+
+/**
  * For admin pages: sign-in first, then the admin list. Non-admins get
  * `viewer.isAdmin === false` and the page shows "Admins only".
  */
 export async function requireAdminPage(next: string) {
-  const ctx = await requireSignedIn(next);
+  const ctx = await requireEmailSignedIn(next);
   let pendingCount = 0;
   if (ctx.viewer.isAdmin) {
     const { rows } = await ctx.db.query<{ count: number }>(
@@ -50,8 +62,8 @@ export async function adminPageMetadata(title: string): Promise<Metadata> {
 export async function requireAdminAction() {
   const ctx = await requestContext();
   if (!ctx.viewer) redirect("/sign-in?next=/admin");
-  if (!ctx.viewer.isAdmin) redirect("/admin");
-  return { ...ctx, viewer: ctx.viewer as Viewer };
+  if (!isEmailViewer(ctx.viewer) || !ctx.viewer.isAdmin) redirect("/admin");
+  return { ...ctx, viewer: ctx.viewer as EmailViewer };
 }
 
 export async function setSessionCookie(secret: string) {

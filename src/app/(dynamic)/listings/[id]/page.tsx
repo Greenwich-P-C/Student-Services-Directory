@@ -55,7 +55,7 @@ export default async function LiveListingPage({ params, searchParams }: Props) {
   const query = await searchParams;
   const { db, now, viewer, listing } = await loadLiveListing(id);
   if (!listing) notFound();
-  const liked = viewer ? (await likedListingIds(db, viewer.emailHash, [listing.id])).has(listing.id) : false;
+  const liked = viewer ? (await likedListingIds(db, viewer.phoneHash, [listing.id])).has(listing.id) : false;
   const returnHref = safeReturnPath(typeof query.from === "string" ? query.from : undefined);
   const hasFilters = returnHref !== "/";
   const jsonLd = buildListingJsonLd(safeAppBaseUrl(), listing);
@@ -74,7 +74,8 @@ export default async function LiveListingPage({ params, searchParams }: Props) {
         </p>
         {query.notice === "not-on-list" && (
           <p className="flash flash-info" role="status">
-            Only parents on the school&rsquo;s family list can like listings.
+            Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from the
+            number the P&amp;C has for you.
           </p>
         )}
         <ListingCard

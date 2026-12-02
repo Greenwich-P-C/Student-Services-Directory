@@ -3,12 +3,13 @@ import type { Env } from "@/lib/config";
 import { normalizeEmail } from "@/lib/email";
 
 /**
- * Parent-facing tables (allowlist, likes, sign-in tokens and sessions) never
- * store an email as text (owner decision, 2026-11-30). They store
- * HMAC-SHA256(EMAIL_HASH_KEY, lowercased email) instead. The key keeps a
- * database dump from confirming guessed addresses. Changing or losing it
- * orphans every stored hash: likes stop matching and the allowlist must be
- * uploaded again.
+ * Sign-in tokens and email sessions never store an email as text (owner
+ * decision, 2026-11-30). They store HMAC-SHA256(EMAIL_HASH_KEY, lowercased
+ * email) instead. Parents sign in with WhatsApp since 2026-12-01, and their
+ * phone numbers are hashed with the same key (src/lib/phone.ts). The key
+ * keeps a database dump from confirming guessed addresses or numbers.
+ * Changing or losing it orphans every stored hash: likes stop matching and
+ * the parent list must be uploaded again.
  */
 
 /** Used only outside production, so local and test databases agree. */

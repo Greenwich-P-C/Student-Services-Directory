@@ -390,11 +390,11 @@ export function ListingCard({
           <span className="likes" data-testid="like-count">
             <Heart filled={listing.likeCount > 0} />
             {listing.labels.likes}
-            {/* Only while the viewer's own like counts (they're on the family list). */}
+            {/* Only while the viewer's own like counts (they're on the parent list). */}
             {like.liked && like.canLike ? ", including you" : ""}
           </span>
           {!like.signedIn ? (
-            <Link className="like" href={`/sign-in?next=${encodeURIComponent(back)}`} prefetch={false}>
+            <Link className="like" href={`/sign-in/whatsapp?next=${encodeURIComponent(back)}`} prefetch={false}>
               <Heart filled={false} />
               Sign in to like
             </Link>
@@ -413,7 +413,7 @@ export function ListingCard({
               <LikeSubmitButton liked={false} listingName={listing.name} />
             </form>
           ) : (
-            <span className="like-note">Only parents on the school&rsquo;s family list can like.</span>
+            <span className="like-note">Only listed parents signed in with WhatsApp can like.</span>
           )}
         </div>
       </div>

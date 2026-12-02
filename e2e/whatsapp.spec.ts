@@ -1,0 +1,108 @@
+import { expect, test } from "@playwright/test";
+import { capture, listingIdByName, phones, signInAsParent } from "./helpers";
+
+/** The QR image's accessible name, so a check can't pass on the caption alone. */
+const QR_IMAGE = "QR code that opens WhatsApp with your sign-in message";
+
+test("a parent signs in by sending a code from WhatsApp, then likes", async ({ page }, testInfo) => {
+  const id = await listingIdByName("Likeable Netball");
+  await page.goto(`/listings/${id}`);
+  await page.getByRole("link", { name: "Sign in to like" }).click();
+  await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=/);
+  await page.getByRole("button", { name: "Get a sign-in code" }).click();
+
+  const code = await page.getByTestId("whatsapp-code").innerText();
+  expect(code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
+  await expect(page.getByText(`Sign me in to the directory: ${code}`)).toBeVisible();
+  const open = page.getByRole("link", { name: "Open WhatsApp and send" });
+  await expect(open).toHaveAttribute("href", `https://wa.me/61491570313?text=${encodeURIComponent(`Sign me in to the directory: ${code}`)}`);
+  // A QR code of the same link on a computer; phones use the button instead.
+  const qr = page.getByTestId("whatsapp-qr");
+  await expect(qr).toHaveCount(1);
+  if (testInfo.project.name === "desktop") {
+    await expect(qr.getByRole("img", { name: QR_IMAGE })).toBeVisible();
+  } else {
+    await expect(qr).toBeHidden();
+  }
+  await capture(page, testInfo, "06b-whatsapp-code", "WhatsApp sign-in: the code to send, waiting for the message");
+
+  // No business number in the E2E run, so stand in for Meta's webhook.
+  const simulate = page.getByTestId("whatsapp-simulate");
+  await simulate.getByLabel("Phone number").fill(phones(testInfo).parent);
+  await simulate.getByRole("button", { name: "Simulate the message" }).click();
+
+  // The waiting page notices the message and returns to the listing, signed in.
+  await expect(page).toHaveURL(new RegExp(`/listings/${id}$`), { timeout: 15_000 });
+  await expect(page.getByText("Signed in with WhatsApp", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Like Likeable Netball" })).toBeVisible();
+});
+
+test("WhatsApp sign-in works without JavaScript through the I've-sent-it button", async ({ browser }, testInfo) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: testInfo.project.use.viewport ?? undefined,
+    hasTouch: testInfo.project.use.hasTouch ?? false,
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/sign-in");
+    await page.getByRole("button", { name: "Sign in with WhatsApp" }).click();
+    await expect(page.getByTestId("whatsapp-code")).toBeVisible();
+    // The QR code is drawn on the server, so it is in the page without JavaScript;
+    // CSS shows it on the desktop and hides it on the touch phone.
+    const qr = page.getByTestId("whatsapp-qr");
+    await expect(qr).toHaveCount(1);
+    if (testInfo.project.name === "desktop") await expect(qr.getByRole("img", { name: QR_IMAGE })).toBeVisible();
+    else await expect(qr).toBeHidden();
+
+    // Pressed before the message arrives: asks the parent to send it first.
+    await page.getByRole("button", { name: "I’ve sent it" }).click();
+    await expect(page.locator(".flash-error")).toContainText("hasn’t arrived yet");
+
+    await page.getByTestId("whatsapp-simulate").getByLabel("Phone number").fill(phones(testInfo).parent);
+    await page.getByRole("button", { name: "Simulate the message" }).click();
+    await page.getByRole("button", { name: "I’ve sent it" }).click();
+    await expect(page).toHaveURL(/\/$|\/browse\//);
+    await expect(page.getByText("Signed in with WhatsApp", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("the QR code follows the input device, not the window width", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the test sets its own viewports and touch settings");
+  for (const { viewport, hasTouch, shown } of [
+    { viewport: { width: 520, height: 800 }, hasTouch: false, shown: true }, // narrow desktop window
+    { viewport: { width: 1024, height: 1366 }, hasTouch: true, shown: false }, // touch-only tablet
+  ]) {
+    const context = await browser.newContext({
+      viewport,
+      hasTouch,
+      baseURL: testInfo.project.use.baseURL,
+      extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/sign-in/whatsapp");
+      await page.getByRole("button", { name: "Get a sign-in code" }).click();
+      await expect(page.getByTestId("whatsapp-code")).toBeVisible();
+      const qr = page.getByTestId("whatsapp-qr");
+      await expect(qr).toHaveCount(1);
+      if (shown) await expect(qr.getByRole("img", { name: QR_IMAGE })).toBeVisible();
+      else await expect(qr).toBeHidden();
+      await expect(page.getByRole("link", { name: "Open WhatsApp and send" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("a WhatsApp parent sent to provider pages is asked to sign in with email", async ({ page, context }, testInfo) => {
+  await signInAsParent(context, phones(testInfo).parent);
+  await page.goto("/business");
+  await expect(page).toHaveURL(/\/sign-in\?next=%2Fbusiness&use=email$/);
+  await expect(page.getByRole("status")).toContainText("Providers and P&C admins sign in with email");
+});

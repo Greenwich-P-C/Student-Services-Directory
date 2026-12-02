@@ -40,6 +40,9 @@ export function hashSecret(secret: string): Buffer {
  * decision, 2026-11-30). The email travels with the person it belongs to,
  * sealed under their own secret, so the app can still show who is signed in
  * and open a business account.
+ *
+ * A parent's WhatsApp session is different: its cookie is the bare secret,
+ * and the row holds the phone's keyed hash instead (see createPhoneSession).
  */
 
 const SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -258,6 +261,45 @@ export async function createSession(
   return { secret: bearerFor(secret, email), expiresAt };
 }
 
+/**
+ * A parent's WhatsApp session. Its cookie is the bare secret: the database
+ * row holds the phone's keyed hash, and nothing about the number needs to
+ * travel with the person, since parents only like listings.
+ */
+export async function createPhoneSession(
+  db: Queryable,
+  phoneHash: Buffer,
+  now: Date = new Date(),
+): Promise<CreatedSession> {
+  const secret = newSecret();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  await db.query(
+    "INSERT INTO auth_sessions (token_hash, phone_hash, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+    [hashSecret(secret), phoneHash, now, expiresAt],
+  );
+  return { secret, expiresAt };
+}
+
+/** Who a session cookie belongs to: an email (business or admin) or a phone (parent). */
+export type SessionIdentity = { kind: "email"; email: string } | { kind: "phone"; phoneHash: Buffer };
+
+export async function sessionIdentity(
+  db: Queryable,
+  bearer: string | undefined,
+  now: Date = new Date(),
+): Promise<SessionIdentity | null> {
+  if (typeof bearer === "string" && SECRET_PATTERN.test(bearer)) {
+    const { rows } = await db.query<{ phone_hash: Buffer | null }>(
+      "SELECT phone_hash FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
+      [hashSecret(bearer), now],
+    );
+    const phoneHash = rows[0]?.phone_hash;
+    return phoneHash ? { kind: "phone", phoneHash } : null;
+  }
+  const email = await sessionEmail(db, bearer, now);
+  return email ? { kind: "email", email } : null;
+}
+
 export async function sessionEmail(
   db: Queryable,
   bearer: string | undefined,
@@ -265,15 +307,17 @@ export async function sessionEmail(
 ): Promise<string | null> {
   const parts = splitBearer(bearer);
   if (!parts) return null;
-  const { rows } = await db.query<{ email_hash: Buffer }>(
+  const { rows } = await db.query<{ email_hash: Buffer | null }>(
     "SELECT email_hash FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
     [hashSecret(parts.secret), now],
   );
-  return rows[0] ? emailFromBearer(parts, rows[0].email_hash) : null;
+  const emailHash = rows[0]?.email_hash;
+  return emailHash ? emailFromBearer(parts, emailHash) : null;
 }
 
 export async function deleteSession(db: Queryable, bearer: string | undefined): Promise<void> {
-  const hash = bearerSecretHash(bearer);
+  const hash =
+    typeof bearer === "string" && SECRET_PATTERN.test(bearer) ? hashSecret(bearer) : bearerSecretHash(bearer);
   if (!hash) return;
   await db.query("DELETE FROM auth_sessions WHERE token_hash = $1", [hash]);
 }
@@ -287,8 +331,11 @@ export async function deleteAllSessions(
   bearer: string | undefined,
   now: Date = new Date(),
 ): Promise<number> {
-  const email = await sessionEmail(db, bearer, now);
-  if (!email) return 0;
-  const { rowCount } = await db.query("DELETE FROM auth_sessions WHERE email_hash = $1", [hashEmail(email)]);
+  const identity = await sessionIdentity(db, bearer, now);
+  if (!identity) return 0;
+  const { rowCount } =
+    identity.kind === "email"
+      ? await db.query("DELETE FROM auth_sessions WHERE email_hash = $1", [hashEmail(identity.email)])
+      : await db.query("DELETE FROM auth_sessions WHERE phone_hash = $1", [identity.phoneHash]);
   return rowCount ?? 0;
 }

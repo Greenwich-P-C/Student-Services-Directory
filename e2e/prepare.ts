@@ -5,10 +5,10 @@
 import pg from "pg";
 import { approveRevision } from "../src/lib/admin/approvals";
 import { migrate } from "../src/lib/db/migrate";
-import { hashEmail } from "../src/lib/email-hash";
+import { hashPhone } from "../src/lib/phone";
 import { createListing, submitRevision, type ListingRecord, type SessionRecord } from "../src/lib/listings/editor";
 import { UNSTATED_SAMPLE_VENUE } from "../src/lib/listings/session-location";
-import { E2E_DATABASE_URL, E2E_SERVER_URL, NOW } from "./env";
+import { E2E_DATABASE_URL, E2E_PHONES, E2E_SERVER_URL, NOW } from "./env";
 
 const now = new Date(NOW);
 const ADMIN = "admin@example.test";
@@ -137,21 +137,17 @@ async function main() {
   await add("owner-e@example.test", listing("Sport", "Likeable Netball", { sessions: [session({ weekday: 6, startTime: "08:00", endTime: "09:00" })] }));
 
   // Parents: one set per Playwright project so specs can run for both widths.
-  const parents = ["phone", "desktop"].flatMap((p) => [
-    `parent-${p}@example.test`,
-    `leaver-${p}@example.test`,
-    `sso-parent-${p}@example.test`,
-  ]);
-  await db.query("INSERT INTO allowlist_emails (email_hash) SELECT unnest($1::bytea[])", [
-    parents.map((e) => hashEmail(e)),
+  const parents = [E2E_PHONES.phone, E2E_PHONES.desktop].flatMap((p) => [p.parent, p.leaver]);
+  await db.query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [
+    parents.map((p) => hashPhone(p)),
   ]);
   // Background likes from listed parents, so counts are not all zero.
-  const fans = ["fan1@example.test", "fan2@example.test"].map((e) => hashEmail(e));
-  await db.query("INSERT INTO allowlist_emails (email_hash) SELECT unnest($1::bytea[])", [fans]);
+  const fans = E2E_PHONES.fans.map((p) => hashPhone(p));
+  await db.query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [fans]);
   await db.query(
-    `INSERT INTO likes (listing_id, email_hash, created_at)
-     SELECT l.id, f.email_hash, $1 FROM listings l JOIN listing_revisions r ON r.id = l.live_revision_id,
-       unnest($2::bytea[]) AS f(email_hash)
+    `INSERT INTO likes (listing_id, phone_hash, created_at)
+     SELECT l.id, f.phone_hash, $1 FROM listings l JOIN listing_revisions r ON r.id = l.live_revision_id,
+       unnest($2::bytea[]) AS f(phone_hash)
       WHERE r.name = 'Thursday Bus Club'`,
     [now, fans],
   );

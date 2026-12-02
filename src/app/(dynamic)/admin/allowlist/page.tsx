@@ -1,4 +1,4 @@
-import { addAllowlistEmailAction, removeAllowlistEmailAction } from "@/app/actions/admin";
+import { addAllowlistPhoneAction, removeAllowlistPhoneAction } from "@/app/actions/admin";
 import { AdminShell, flashFrom } from "@/components/admin-shell";
 import { AllowlistUpload } from "@/components/allowlist-upload";
 import { allowlistCount } from "@/lib/admin/allowlist";
@@ -28,7 +28,7 @@ export default async function AllowlistPage({
       current="/admin/allowlist"
       isAdmin
       title="Parent allowlist"
-      lede="Parents on this list can sign in and like listings. Likes carry over between school years and pause only while a parent is off the list."
+      lede="Parents sign in with WhatsApp. Those whose number is on this list can like listings. Likes carry over between school years and pause only while a parent is off the list."
       pendingCount={pendingCount}
       flash={flashFrom(params)}
     >
@@ -45,8 +45,8 @@ export default async function AllowlistPage({
               </svg>
               <strong>Privacy protected:</strong>
             </span>{" "}
-            Only a one-way keyed hash of each lowercased email is stored — never plain emails, child names, classes, or
-            phone numbers.
+            Only a one-way keyed hash of each phone number is stored — never the numbers themselves, emails, child names
+            or classes.
           </p>
         </section>
 
@@ -55,13 +55,13 @@ export default async function AllowlistPage({
         <div className="row-2">
           <section className="box stack" aria-labelledby="add-one-h">
             <div>
-              <h2 id="add-one-h">Add one email</h2>
+              <h2 id="add-one-h">Add one number</h2>
               <p className="hint">Add a parent who joined mid-year without replacing the whole list.</p>
             </div>
-            <form action={addAllowlistEmailAction} className="form">
+            <form action={addAllowlistPhoneAction} className="form">
               <div className="field">
-                <label htmlFor="add-email">Email</label>
-                <input id="add-email" name="email" type="email" required placeholder="parent@example.com" />
+                <label htmlFor="add-phone">WhatsApp number</label>
+                <input id="add-phone" name="phone" type="tel" autoComplete="off" required placeholder="0491 570 156" />
               </div>
               <div>
                 <button className="btn btn-secondary" type="submit">
@@ -73,13 +73,13 @@ export default async function AllowlistPage({
 
           <section className="box stack" aria-labelledby="remove-one-h">
             <div>
-              <h2 id="remove-one-h">Remove one email</h2>
+              <h2 id="remove-one-h">Remove one number</h2>
               <p className="hint">Remove a parent who has left the school. Their likes stop counting immediately.</p>
             </div>
-            <form action={removeAllowlistEmailAction} className="form">
+            <form action={removeAllowlistPhoneAction} className="form">
               <div className="field">
-                <label htmlFor="remove-email">Email</label>
-                <input id="remove-email" name="email" type="email" required placeholder="parent@example.com" />
+                <label htmlFor="remove-phone">WhatsApp number</label>
+                <input id="remove-phone" name="phone" type="tel" autoComplete="off" required placeholder="0491 570 156" />
               </div>
               <div>
                 <button className="btn btn-danger-outline" type="submit">

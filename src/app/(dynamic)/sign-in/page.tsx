@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { startWhatsAppAction } from "@/app/actions/auth";
 import { SignInForm } from "@/components/sign-in-form";
 import { safeNextPath } from "@/lib/auth/sign-in";
 
@@ -20,22 +21,46 @@ export default async function SignInPage({
           That sign-in link has expired or was already used. Ask for a new one below.
         </p>
       )}
+      {params.use === "email" && (
+        <p className="flash flash-info" role="status">
+          Providers and P&amp;C admins sign in with email. Ask for a link below.
+        </p>
+      )}
       <p className="lede">
-        We&rsquo;ll email you a link that signs you in. There&rsquo;s no password, and you stay signed in on this device
-        for a year.
+        There&rsquo;s no password, and you stay signed in on this device for a year. Browsing never needs a sign-in.
       </p>
-      <SignInForm next={next} />
-      <div className="box">
+
+      <section className="box stack" aria-labelledby="parents-h">
+        <h2 id="parents-h">Parents</h2>
+        <p style={{ margin: 0 }}>
+          Sign in with WhatsApp to like listings. You&rsquo;ll send the P&amp;C a short code from the mobile number the
+          P&amp;C has for you.
+        </p>
+        <form action={startWhatsAppAction}>
+          <input type="hidden" name="next" value={next} />
+          <button className="btn" type="submit">
+            Sign in with WhatsApp
+          </button>
+        </form>
+      </section>
+
+      <section className="stack" aria-labelledby="providers-h" style={{ marginTop: 14 }}>
+        <h2 id="providers-h">Providers and P&amp;C admins</h2>
+        <p className="hint">We&rsquo;ll email you a link that signs you in.</p>
+        <SignInForm next={next} />
+      </section>
+
+      <div className="box" style={{ marginTop: 14 }}>
         <h2>Who needs to sign in?</h2>
         <ul>
           <li>
-            <strong>Parents</strong> only to like a listing. Browsing never needs a sign-in.
+            <strong>Parents</strong> only to like a listing, with WhatsApp.
           </li>
           <li>
-            <strong>Providers</strong> to create or edit their listings.
+            <strong>Providers</strong> to create or edit their listings, with email.
           </li>
           <li>
-            <strong>P&amp;C admins</strong> to approve listings and record payments.
+            <strong>P&amp;C admins</strong> to approve listings and record payments, with email.
           </li>
         </ul>
       </div>

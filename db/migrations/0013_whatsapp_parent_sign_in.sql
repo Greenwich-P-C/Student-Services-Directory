@@ -1,0 +1,51 @@
+-- Parents sign in with WhatsApp instead of email (owner decisions,
+-- 2026-12-01 AEDT). A parent sends a one-time code from WhatsApp to the P&C's
+-- business number; the message tells us their number. The list of current
+-- parents becomes a list of phone numbers, stored only as
+-- HMAC-SHA256(EMAIL_HASH_KEY, 'phone:' || E.164 number). Businesses and
+-- admins keep signing in by email.
+--
+-- Likes now belong to a parent's phone hash. Existing likes and the parent
+-- email list hold email hashes, which can't be turned into phone hashes, so
+-- both are dropped (owner decision: likes reset). Business and admin sessions
+-- carry on; parents signed in by email stay signed in but can no longer like.
+
+-- Take the locks in the order the old app's like queries open these tables
+-- (likes, then allowlist_emails), so a running old deployment can't deadlock
+-- with this migration. See 0010.
+LOCK TABLE likes, allowlist_emails, auth_sessions IN ACCESS EXCLUSIVE MODE;
+
+CREATE TABLE allowlist_phones (
+  phone_hash bytea PRIMARY KEY CHECK (octet_length(phone_hash) = 32)
+);
+
+DROP TABLE allowlist_emails;
+
+TRUNCATE likes;
+ALTER TABLE likes RENAME COLUMN email_hash TO phone_hash;
+ALTER TABLE likes RENAME CONSTRAINT likes_email_hash_check TO likes_phone_hash_check;
+ALTER INDEX likes_email_hash_idx RENAME TO likes_phone_hash_idx;
+
+-- A session belongs to an email (business or admin) or a phone (parent).
+ALTER TABLE auth_sessions ALTER COLUMN email_hash DROP NOT NULL;
+ALTER TABLE auth_sessions ADD COLUMN phone_hash bytea CHECK (octet_length(phone_hash) = 32);
+ALTER TABLE auth_sessions ADD CONSTRAINT auth_sessions_one_identity CHECK (num_nonnulls(email_hash, phone_hash) = 1);
+CREATE INDEX auth_sessions_phone_hash_idx ON auth_sessions (phone_hash) WHERE phone_hash IS NOT NULL;
+
+-- A WhatsApp sign-in waiting for its message. The browser holds a secret
+-- (in a cookie) and is shown a short code. Only hashes of both are stored.
+-- When the code arrives from WhatsApp, the sender's phone hash is recorded
+-- and the browser collects a session. caller_hash is a keyed hash of the
+-- requesting IP address, used only to limit how many codes one caller can
+-- start. Rows expire after a few minutes and are deleted a day later.
+CREATE TABLE whatsapp_sign_ins (
+  browser_hash bytea PRIMARY KEY CHECK (octet_length(browser_hash) = 32),
+  code_hash bytea NOT NULL UNIQUE CHECK (octet_length(code_hash) = 32),
+  caller_hash bytea NOT NULL CHECK (octet_length(caller_hash) = 32),
+  phone_hash bytea CHECK (octet_length(phone_hash) = 32),
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  matched_at timestamptz
+);
+CREATE INDEX whatsapp_sign_ins_created_idx ON whatsapp_sign_ins (created_at);
+CREATE INDEX whatsapp_sign_ins_caller_idx ON whatsapp_sign_ins (caller_hash, created_at);

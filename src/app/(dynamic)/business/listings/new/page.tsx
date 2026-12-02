@@ -5,12 +5,12 @@ import { listCategories } from "@/lib/admin/categories";
 import { isFreeListingsMode } from "@/lib/config";
 import { WWCC_CONDITION_TEXT } from "@/lib/copy";
 import { TIER_PRICES_AUD } from "@/lib/payments/pay-url";
-import { requireSignedIn } from "@/lib/page";
+import { requireEmailSignedIn } from "@/lib/page";
 
 export const metadata: Metadata = { title: "Add a listing" };
 
 export default async function NewListingPage() {
-  const { db } = await requireSignedIn("/business/listings/new");
+  const { db } = await requireEmailSignedIn("/business/listings/new");
   const categories = await listCategories(db);
   const freeMode = isFreeListingsMode();
   return (

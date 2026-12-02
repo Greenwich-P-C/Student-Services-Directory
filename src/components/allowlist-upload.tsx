@@ -8,7 +8,7 @@ const emptySubscribe = () => () => {};
 export function AllowlistUpload() {
   const [state, action, pending] = useActionState<AllowlistPreview, FormData>(previewAllowlistAction, {});
   const [inputVersion, setInputVersion] = useState(0);
-  const [emailColumn, setEmailColumn] = useState("");
+  const [phoneColumn, setPhoneColumn] = useState("");
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const previewRef = useRef<HTMLElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
@@ -54,10 +54,11 @@ export function AllowlistUpload() {
       <form action={action} onSubmit={handlePreviewSubmit} className="form box" encType="multipart/form-data">
         <input type="hidden" name="inputVersion" value={inputVersion} />
         <div>
-          <h2>Upload the family form export</h2>
+          <h2>Replace the parent list</h2>
           <p className="hint">
-            Export the Google Form responses as CSV. Only the email column is read; child names, classes, phone numbers
-            and every other column are ignored and never stored. Preview runs first before replacing the list.
+            Upload the family form&rsquo;s CSV export, or paste the members of the P&amp;C&rsquo;s WhatsApp group. Only
+            phone numbers are read. Names, children, classes and every other detail are ignored and never stored.
+            Preview runs first before replacing the list.
           </p>
         </div>
         {error && (
@@ -66,7 +67,7 @@ export function AllowlistUpload() {
               <strong>{error}</strong>
             </p>
             <p className="small" style={{ margin: "4px 0 0" }}>
-              If your file uses a custom column header, enter the exact header from row 1 in the Email column field
+              If your file uses a custom column header, enter the exact header from row 1 in the Phone column field
               below, re-select your CSV file, and click Preview again.
             </p>
           </div>
@@ -74,37 +75,51 @@ export function AllowlistUpload() {
         <div className="row-2">
           <div className="field">
             <label htmlFor="csv">CSV file</label>
-            <input id="csv" name="csv" type="file" accept=".csv,text/csv" required onChange={markInputsChanged} />
+            <input id="csv" name="csv" type="file" accept=".csv,text/csv" onChange={markInputsChanged} />
           </div>
           <div className="field">
-            <label htmlFor="emailColumn">Email column header (optional)</label>
+            <label htmlFor="phoneColumn">Phone column header (optional)</label>
             <input
-              id="emailColumn"
-              name="emailColumn"
+              id="phoneColumn"
+              name="phoneColumn"
               type="text"
-              value={emailColumn}
-              placeholder="e.g. Email address"
-              aria-describedby="email-col-hint"
+              value={phoneColumn}
+              placeholder="e.g. Mobile number"
+              aria-describedby="phone-col-hint"
               onChange={(e) => {
-                setEmailColumn(e.target.value);
+                setPhoneColumn(e.target.value);
                 markInputsChanged();
               }}
             />
-            <p className="hint" id="email-col-hint">
-              Leave blank to auto-detect, or enter the exact header name if your CSV has a custom or multiple email
-              columns.
+            <p className="hint" id="phone-col-hint">
+              Leave blank to auto-detect, or enter the exact header name if your CSV has more than one phone column.
             </p>
           </div>
         </div>
+        <div className="field">
+          <label htmlFor="pasted">Or paste phone numbers, one per line</label>
+          <textarea
+            id="pasted"
+            name="pasted"
+            rows={6}
+            placeholder={"+61 491 570 156\n0491 570 157"}
+            aria-describedby="pasted-hint"
+            onChange={markInputsChanged}
+          />
+          <p className="hint" id="pasted-hint">
+            Used only when no CSV file is chosen.
+          </p>
+        </div>
         {isStale && (
           <p className="flash flash-info" role="status" style={{ margin: 0 }}>
-            File or column changed — click <strong>Preview</strong> to inspect the new selection before replacing the
-            list.
+            File, column or pasted numbers changed — click <strong>Preview</strong> to inspect the new selection before
+            replacing the list.
           </p>
         )}
         {p && (
           <p className="flash flash-info allowlist-nojs-stale" role="status" style={{ margin: 0 }}>
-            File or column changed — click <strong>Preview</strong> to inspect it before replacing the list.
+            File, column or pasted numbers changed — click <strong>Preview</strong> to inspect them before replacing the
+            list.
           </p>
         )}
         <div>
@@ -134,21 +149,21 @@ export function AllowlistUpload() {
           >
             <p style={{ margin: 0 }}>
               <strong>
-                {p.currentTotal} {p.currentTotal === 1 ? "parent" : "parents"} now → {p.uniqueEmails} after replace
+                {p.currentTotal} {p.currentTotal === 1 ? "parent" : "parents"} now → {p.uniquePhones} after replace
               </strong>{" "}
               ({p.willAdd} added, {p.willRemove} removed, {p.unchanged} unchanged).
             </p>
             {p.willRemove > 0 && (
               <p className="small" style={{ margin: "4px 0 0" }}>
                 <strong>{p.willRemove}</strong> {p.willRemove === 1 ? "parent" : "parents"} currently on the list{" "}
-                {p.willRemove === 1 ? "is" : "are"} not in this CSV and will lose like access until added again.
+                {p.willRemove === 1 ? "is" : "are"} not in this list and will lose like access until added again.
               </p>
             )}
           </div>
 
           <dl className="admin-preview-stats">
             <div>
-              <dt>Email column</dt>
+              <dt>Read from</dt>
               <dd>{p.column}</dd>
             </div>
             <div>
@@ -156,27 +171,27 @@ export function AllowlistUpload() {
               <dd>{p.rowsRead}</dd>
             </div>
             <div>
-              <dt>Unique emails</dt>
-              <dd data-testid="preview-unique">{p.uniqueEmails}</dd>
+              <dt>Unique numbers</dt>
+              <dd data-testid="preview-unique">{p.uniquePhones}</dd>
             </div>
             <div>
               <dt>Duplicates collapsed</dt>
               <dd data-testid="preview-duplicates">{p.duplicatesCollapsed}</dd>
             </div>
             <div>
-              <dt>Not an email (skipped)</dt>
+              <dt>Not a phone number (skipped)</dt>
               <dd data-testid="preview-invalid">{p.invalidSkipped}</dd>
             </div>
           </dl>
           <p className="hint">
-            Only a one-way hash of each lowercased email is stored. Parents not in this file come off the list, and
-            their likes stop counting.
+            Only a one-way keyed hash of each number is stored. Parents not in this list come off it, and their likes
+            stop counting.
           </p>
           <form action={importAllowlistAction} className="actions-row">
-            <input type="hidden" name="emails" value={JSON.stringify(p.emails)} />
+            <input type="hidden" name="phoneHashes" value={JSON.stringify(p.phoneHashes)} />
             <input type="hidden" name="baselineFingerprint" value={p.baselineFingerprint} />
             <button className={`btn ${p.willRemove > 0 ? "btn-danger" : ""}`} type="submit">
-              Replace the list with {p.uniqueEmails} emails
+              Replace the list with {p.uniquePhones} numbers
             </button>
           </form>
         </section>

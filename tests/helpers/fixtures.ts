@@ -1,7 +1,8 @@
 /** Synthetic fixtures only: example.test emails, invented names, ABNs starting with 0. */
 import type pg from "pg";
 import { approveRevision } from "@/lib/admin/approvals";
-import { createSession } from "@/lib/auth/tokens";
+import { createPhoneSession, createSession } from "@/lib/auth/tokens";
+import { hashPhone } from "@/lib/phone";
 import { SESSION_COOKIE } from "@/lib/auth/sign-in";
 import { createListing } from "@/lib/listings/editor";
 import type { ListingRecord, SessionRecord } from "@/lib/listings/editor";
@@ -105,6 +106,12 @@ export async function makeVisibleListing(
 /** A Cookie header for a fresh session for `email`. */
 export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date()): Promise<string> {
   const { secret } = await createSession(db, email, now);
+  return `${SESSION_COOKIE}=${secret}`;
+}
+
+/** A Cookie header for a fresh WhatsApp parent session for `phone`. */
+export async function phoneCookieFor(db: pg.Pool, phone: string, now: Date = new Date()): Promise<string> {
+  const { secret } = await createPhoneSession(db, hashPhone(phone), now);
   return `${SESSION_COOKIE}=${secret}`;
 }
 

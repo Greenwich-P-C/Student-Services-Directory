@@ -1,8 +1,9 @@
 # Greenwich P&C student services directory
 
 School families can browse local activities and services. A P&C admin reviews
-listings and edits. Approved parents can like listings. The P&C does not endorse
-or verify providers.
+listings and edits. Parents on the P&C's list sign in with WhatsApp and can like
+listings. Businesses and admins sign in with a link sent by email. The P&C does
+not endorse or verify providers.
 
 The source is available to read on GitHub. See [LICENSE](LICENSE) for the
 copyright terms and [SECURITY.md](SECURITY.md) for private vulnerability reports.
@@ -13,7 +14,10 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 
 Use Node 24 and Postgres 18. The database helper starts a throwaway cluster on
 loopback. The seed uses synthetic accounts and family data, publicly advertised
-provider details and neutral sample artwork.
+provider details and neutral sample artwork. Seeded parent phone numbers are
+mobiles that ACMA reserves for fiction. In development, email sign-in links
+are printed to the server log, and the WhatsApp sign-in page has a form that
+acts as if a number sent the code.
 
 ```sh
 npm ci
@@ -176,8 +180,13 @@ Set these in the Vercel project's environment settings.
 | --- | --- |
 | `APP_BASE_URL` | Canonical site origin for the environment. |
 | `DATABASE_URL` | Postgres connection string for the app. Use the pooled URL for Neon. |
-| `EMAIL_HASH_KEY` | Secret of at least 32 characters. Keep the same key wherever an environment reads the same database. Use an independent key for a separate database. |
+| `EMAIL_HASH_KEY` | Secret of at least 32 characters. It keys the hashes stored in place of parent phone numbers and sign-in emails. Keep the same key wherever an environment reads the same database. Use an independent key for a separate database. Anyone with the key and a copy of the database can recover phone numbers by trying every Australian mobile, so keep it only in Vercel and a password manager. |
 | `RESEND_API_KEY`, `MAGIC_LINK_FROM` | Configure and verify email delivery before enabling sign-in. The `MAGIC_LINK_FROM` domain must show as verified in Resend, with Resend's DKIM and bounce DNS records published. Otherwise Resend refuses every send and sign-in answers 503. The console sender is for local use. |
+| `WHATSAPP_BUSINESS_NUMBER` | The P&C's WhatsApp business number that parents send their code to. Without it, a deployment tells parents that WhatsApp sign-in isn't set up yet. |
+| `WHATSAPP_APP_SECRET` | The Meta app's App Secret. The webhook checks every post's `X-Hub-Signature-256` against it and answers 501 without it. |
+| `WHATSAPP_VERIFY_TOKEN` | A long random string. Enter the same value as the webhook's verify token in the Meta app. |
+| `WHATSAPP_PHONE_NUMBER_ID` | The business number's Phone number ID from WhatsApp Manager. The webhook ignores messages to any other number, and the optional reply comes from this one. |
+| `WHATSAPP_ACCESS_TOKEN` | Optional. A system user access token with `whatsapp_business_messaging`. When set, a parent whose code matched gets a free "You're signed in" reply. Leave it unset to send nothing. |
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
@@ -237,6 +246,8 @@ Set these in the Vercel project's environment settings.
    confirm it arrives and signs you in. A passing deploy does not show that
    email delivery works. If the request fails, the Vercel function logs show
    Resend's status and message on an `[email] Resend failed` line.
+5. Sign in with WhatsApp from a phone number on the parent list and like a
+   listing. Then sign out.
 
 **Concurrency.** Runs share the group `deploy-production` (or `deploy-rehearsal`)
 and a running deploy is never cancelled. GitHub keeps one pending run per group,
@@ -248,6 +259,54 @@ day and 1,900 per UTC month, and at 20 an hour from one IP address, so a flood
 of requests can't use up the notification allowance. Raise
 `MAGIC_LINK_DAILY_CAP` and `MAGIC_LINK_MONTHLY_CAP` in
 `src/lib/auth/tokens.ts` after moving to a larger Resend plan.
+
+### WhatsApp sign-in
+
+A parent asks for a six-character code. The site shows a `wa.me` link that opens
+WhatsApp with "Sign me in to the directory: ABC-DEF" typed in. Computers also
+get the link as a QR code, drawn on the server, to scan with a phone. Touch
+devices get only the button. When the parent sends the message, Meta posts it
+to `/api/whatsapp/webhook` with the sender's number. The app hashes the number,
+matches the code to the waiting browser and signs that browser in. Codes last
+10 minutes and work once. The waiting page checks every three seconds, and an
+"I've sent it" button does the same without JavaScript.
+
+Messages people send to a business are free. The optional reply is a service
+message, and Meta's rate card makes the first 1,000 a month per number free.
+Check the current rate card before setting `WHATSAPP_ACCESS_TOKEN`.
+
+Each IP address can have 30 codes waiting at once, so parents sharing school
+Wi-Fi can still sign in. The site keeps at most 5,000 sign-ins started in the
+last 10 minutes. The sign-in table stores a keyed hash of the address, never
+the address itself.
+
+The parent list holds phone numbers. An admin replaces it on the Parent
+allowlist page from the family form's CSV export or a pasted list of the P&C
+WhatsApp group's members, or adds and removes single numbers. The preview
+sends only counts and hashes to the browser, and the app stores only keyed
+hashes.
+
+To set it up:
+
+1. Create a Meta Business portfolio for the P&C and verify it with the P&C's
+   ABN.
+2. Add a phone number that isn't registered on the WhatsApp or WhatsApp
+   Business app to a WhatsApp Business Account in WhatsApp Manager. Meta
+   reviews the display name.
+3. In the Meta developer dashboard, create an app with the WhatsApp product.
+   Note its App Secret and the number's Phone number ID, and choose a long
+   random verify token.
+4. Set the `WHATSAPP_*` variables on the Vercel project and redeploy, so the
+   webhook can answer Meta's check.
+5. Under **WhatsApp > Configuration**, set the callback URL to
+   `<APP_BASE_URL>/api/whatsapp/webhook` and the verify token to the value of
+   `WHATSAPP_VERIFY_TOKEN`. Then subscribe to the `messages` field.
+6. Upload the parent list, then sign in from a listed phone to check it.
+
+Migration `0013_whatsapp_parent_sign_in.sql` drops the parent email list and
+every like, because email hashes can't become phone hashes. Business and admin
+sessions keep working. Parents signed in by email stay signed in but can no
+longer like. After it runs, upload the parent list with phone numbers.
 
 `public/.well-known/security.txt` expires on 2027-11-30. Renew its `Expires`
 date before then. A unit test fails once it lapses.
@@ -317,7 +376,8 @@ Before any rollback, check which deployment the production alias points at.
    the Production Deployment tile. On Hobby, Vercel offers only the
    immediately previous production deployment. For anything older, fix forward.
 2. Check that the selected build can read the current Neon schema. Builds
-   from before migration `0010` require the earlier schema. Instant Rollback
+   from before migration `0010` require the earlier schema, and builds from
+   before `0013` still read the dropped parent email list. Instant Rollback
    switches traffic to an existing build. Handle any database restore
    separately.
 3. Confirm the dialog lists `greenwichpnc.org.au`. Click **Confirm Rollback**
