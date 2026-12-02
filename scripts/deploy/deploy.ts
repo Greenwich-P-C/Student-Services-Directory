@@ -86,8 +86,14 @@ export type RunsApi = {
 export async function checkCi(api: RunsApi, sha: string): Promise<Verdict> {
   const run = selectCiRun(await api.listRuns(sha), sha);
   if (!run) return evaluateCiRun(null, sha);
+  const unsettled: Verdict = { ok: false, message: `CI changed while it was being checked for ${sha}; dispatch again when green` };
   const latest = await api.getRun(run.id);
+  // The listing is newer than the run read: a re-run is starting. Fail closed.
+  if (latest.run_attempt < run.run_attempt) return unsettled;
   const attempt = await api.getAttempt(latest.id, latest.run_attempt);
+  // A re-run began between the reads, so the attempt just read is no longer the latest.
+  const again = await api.getRun(run.id);
+  if (again.run_attempt !== latest.run_attempt || attempt.run_attempt !== latest.run_attempt) return unsettled;
   return evaluateCiRun(attempt, sha);
 }
 
@@ -105,7 +111,10 @@ export function evaluateRebuild(packageJson: string | null): Verdict {
   } catch {
     return refusal;
   }
-  const missing = REQUIRED_SCRIPTS.filter((name) => typeof scripts[name] !== "string");
+  const missing = REQUIRED_SCRIPTS.filter((name) => {
+    const body = scripts[name];
+    return typeof body !== "string" || body.trim() === "";
+  });
   return missing.length ? refusal : { ok: true, message: "package.json defines db:apply-artwork and db:migrate" };
 }
 
@@ -214,8 +223,26 @@ export type Deployment = {
   url: string;
   readyState: string;
   target: string | null;
+  projectId: string | null;
   gitSha: string | null;
 };
+
+/** Whether the Vercel project turns on Deployment Protection (Standard Protection). */
+export function parseProtection(project: unknown): boolean {
+  const sso = ((project ?? {}) as Record<string, unknown>).ssoProtection;
+  return typeof sso === "object" && sso !== null && typeof (sso as Record<string, unknown>).deploymentType === "string";
+}
+
+/** The staged deployment is a production build of the project we mean to promote. */
+export function evaluateStaged(d: Deployment, projectId: string): Verdict {
+  if (d.projectId !== projectId) {
+    return { ok: false, message: `Deployment ${d.id} belongs to project ${d.projectId ?? "unknown"}, not the configured project.` };
+  }
+  if (d.target !== "production") {
+    return { ok: false, message: `Deployment ${d.id} targets ${d.target ?? "nothing"}, not production.` };
+  }
+  return { ok: true, message: "staged deployment is a production build of the configured project" };
+}
 
 /**
  * Reads a deployment from a Vercel API response. A Vercel Git deployment
@@ -233,6 +260,7 @@ export function parseDeployment(json: unknown): Deployment {
     url: str(d.url) ?? "",
     readyState: str(d.readyState) ?? str(d.status) ?? "UNKNOWN",
     target: str(d.target),
+    projectId: str(d.projectId),
     gitSha: str(meta.gitSha) ?? str(meta.githubCommitSha),
   };
 }
@@ -305,7 +333,8 @@ export function resolveSha(refInput: string, defaultSha: string, cwd: string): s
     if (!SHA_RE.test(defaultSha)) throw new Error("The workflow commit SHA is not a full SHA.");
     return defaultSha;
   }
-  for (const candidate of [`origin/${ref}`, `refs/tags/${ref}`, ref]) {
+  // Fully qualified, so a tag or branch named like a remote cannot shadow it.
+  for (const candidate of [`refs/remotes/origin/${ref}`, `refs/tags/${ref}`, ref]) {
     const sha = tryRevParse(candidate, cwd);
     if (sha) return sha;
   }
@@ -317,7 +346,7 @@ export function resolveSha(refInput: string, defaultSha: string, cwd: string): s
 
 /** Guard 1: the SHA is reachable from origin/main. */
 export function isOnMain(sha: string, cwd: string): boolean {
-  const r = spawnSync("git", ["merge-base", "--is-ancestor", sha, "origin/main"], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"], { cwd, encoding: "utf8" });
   if (r.status === 0) return true;
   if (r.status === 1) return false;
   throw new Error(`git merge-base failed: ${r.stderr.trim() || `exit ${r.status}`}`);
@@ -331,9 +360,19 @@ function ensureCommit(sha: string, cwd: string): void {
   if (!hasCommit(sha, cwd)) git(["fetch", "--no-tags", "origin", sha], cwd);
 }
 
+/** Regular files under db/migrations at a commit, by the same name rule as the migration runner. */
 export function migrationNamesAt(sha: string, cwd: string): string[] {
-  const out = git(["ls-tree", "--name-only", sha, `${MIGRATIONS_PATH}/`], cwd);
-  return migrationFiles(out.split("\n").map((l) => path.posix.basename(l.trim())));
+  // -z keeps non-ASCII names unquoted, so the guard sees the names the runner reads.
+  const out = git(["ls-tree", "-z", sha, `${MIGRATIONS_PATH}/`], cwd);
+  const names: string[] = [];
+  for (const entry of out.split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, type] = entry.slice(0, tab).split(" ");
+    if (type !== "blob" || (mode !== "100644" && mode !== "100755")) continue;
+    names.push(path.posix.basename(entry.slice(tab + 1)));
+  }
+  return migrationFiles(names);
 }
 
 export function readMigrationsAt(sha: string, cwd: string): Record<string, string> {
@@ -395,6 +434,22 @@ function vercelConfig(needProject: boolean): VercelConfig {
     orgId: requireEnv("VERCEL_ORG_ID"),
     projectId: needProject ? requireEnv("VERCEL_PROJECT_ID") : (process.env.VERCEL_PROJECT_ID ?? null),
   };
+}
+
+/** A Vercel API GET, scoped to the team when the org id is one. */
+async function vercelGet(pathname: string, cfg: VercelConfig): Promise<unknown> {
+  const res = await fetch(`https://api.vercel.com${pathname}${teamQuery(cfg.orgId)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  });
+  if (!res.ok) throw new Error(`Vercel API answered ${res.status} for ${pathname.split("?")[0]}.`);
+  return res.json();
+}
+
+/** Migrations the ref expected to apply that the post-run readback does not list. */
+export function unappliedMigrations(pending: string[] | undefined, after: string[] | undefined): string[] {
+  if (pending === undefined || after === undefined) return ["(the applied set was not read)"];
+  const applied = new Set(after);
+  return pending.filter((n) => !applied.has(n));
 }
 
 /** A deployment by id or hostname, or null when Vercel has none (404). */
@@ -485,8 +540,24 @@ function setOutput(name: string, value: string): void {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
+/** The hostname that serves the site. Only `production` may fall back to the default. */
+export function domainFor(targetEnv: string, configured: string | undefined): string {
+  const given = (configured ?? "").trim();
+  if (!given && targetEnv !== "production") {
+    throw new Error(`Set the PRODUCTION_DOMAIN variable on the ${targetEnv} environment. Only production defaults to ${DEFAULT_DOMAIN}.`);
+  }
+  const value = given || DEFAULT_DOMAIN;
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value)) throw new Error("PRODUCTION_DOMAIN is not a hostname.");
+  return value;
+}
+
+/** Whether the final report may read the production alias: only once guard 4 recorded a baseline. */
+export function shouldReadAlias(state: State, jobStatus: string): boolean {
+  return jobStatus !== "success" && state.servingBefore !== undefined && !state.promoted;
+}
+
 function domain(): string {
-  const value = (process.env.PRODUCTION_DOMAIN ?? "").trim() || DEFAULT_DOMAIN;
+  const value = domainFor(process.env.TARGET_ENV ?? "production", process.env.PRODUCTION_DOMAIN);
   if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value)) throw new Error("PRODUCTION_DOMAIN is not a hostname.");
   return value;
 }
@@ -604,6 +675,11 @@ const commands: Record<string, Command> = {
     const applied = readAppliedMigrations(psqlRunner(requireEnv("DATABASE_URL_UNPOOLED")));
     const serving = await getDeployment(state.domain ?? domain(), cfg);
     saveState({ migrationsBefore: applied, servingBefore: { id: serving?.id ?? null, gitSha: serving?.gitSha ?? null } });
+    // The domain must belong to the project this run will deploy to and promote in.
+    const projectId = requireEnv("VERCEL_PROJECT_ID");
+    if (serving && serving.projectId !== projectId) {
+      throw new Error(`${state.domain} is served by project ${serving.projectId ?? "unknown"}, not the configured project. Check PRODUCTION_DOMAIN and VERCEL_PROJECT_ID.`);
+    }
 
     let servingMigrations: string[] | null = null;
     if (serving?.gitSha && SHA_RE.test(serving.gitSha)) {
@@ -640,20 +716,35 @@ const commands: Record<string, Command> = {
     saveState({ stagedId: deployment.id, stagedUrl: host });
     if (deployment.readyState !== "READY") throw new Error(`Deployment ${deployment.id} ended ${deployment.readyState}.`);
     if (deployment.gitSha !== sha) throw new Error(`Deployment ${deployment.id} records gitSha ${deployment.gitSha ?? "none"}, expected ${sha}.`);
+    const staged = evaluateStaged(deployment, requireEnv("VERCEL_PROJECT_ID"));
+    if (!staged.ok) throw new Error(staged.message);
     console.log(`Staged ${deployment.id} at ${host}`);
   },
 
-  /** Deployment Protection must refuse an anonymous request before any migration runs. */
+  /**
+   * Deployment Protection must be on and must refuse anonymous requests before
+   * any migration runs. An app answering 401 or 403 itself does not count, so
+   * the project setting is read and two paths are probed.
+   */
   async "check-staged"() {
     const host = loadState().stagedUrl;
     if (!host) throw new Error("No staged deployment URL recorded.");
-    const res = await fetch(`https://${host}/api/listings?countOnly=1`, { redirect: "manual", headers: { "Cache-Control": "no-store" } });
-    const location = res.headers.get("location");
-    const refused = isStagedRefused(res.status, location);
-    saveState({ stagedAnonymous: refused ? `refused (${res.status})` : `NOT refused (${res.status})` });
-    if (!refused) {
-      throw new Error(`The staged URL answered an anonymous request with ${res.status}. Turn on Standard Deployment Protection before deploying.`);
+    const cfg = vercelConfig(true);
+    const project = await vercelGet(`/v9/projects/${encodeURIComponent(cfg.projectId ?? "")}`, cfg);
+    if (!parseProtection(project)) {
+      saveState({ stagedAnonymous: "Deployment Protection is off for the project" });
+      throw new Error("Deployment Protection is not enabled on the Vercel project. Turn on Standard Protection before deploying.");
     }
+    const outcomes: string[] = [];
+    let allRefused = true;
+    for (const probe of ["/", "/api/listings?countOnly=1"]) {
+      const res = await fetch(`https://${host}${probe}`, { redirect: "manual", headers: { "Cache-Control": "no-store" } });
+      const refused = isStagedRefused(res.status, res.headers.get("location"));
+      allRefused &&= refused;
+      outcomes.push(`${probe} ${refused ? "refused" : "NOT refused"} (${res.status})`);
+    }
+    saveState({ stagedAnonymous: outcomes.join("; ") });
+    if (!allRefused) throw new Error(`The staged URL answered an anonymous request: ${outcomes.join("; ")}.`);
   },
 
   /** Records the applied migrations after the run, whether it succeeded or not. */
@@ -662,8 +753,14 @@ const commands: Record<string, Command> = {
   },
 
   async promote() {
-    const id = loadState().stagedId;
+    const state = loadState();
+    const id = state.stagedId;
     if (!id) throw new Error("No staged deployment to promote.");
+    // A migrate script that exits 0 without applying everything must not be promoted.
+    const missing = unappliedMigrations(state.pending, state.migrationsAfter);
+    if (missing.length) {
+      throw new Error(`Not promoting: migrations the ref expected are not recorded as applied: ${list(missing)}.`);
+    }
     vercelConfig(true);
     vercelCli(["promote", id, "--yes"], cwd());
     saveState({ promoted: true });
@@ -682,10 +779,13 @@ const commands: Record<string, Command> = {
       if (aliasId === state.stagedId) break;
       await sleep(10_000);
     }
+    // Smoke only once the alias is the promoted deployment at the right commit,
+    // and never follow a redirect to some other endpoint.
     let count: number | null = null;
-    for (let attempt = 0; attempt < 6 && count === null; attempt++) {
+    const identified = aliasId === state.stagedId && aliasGitSha === state.sha;
+    for (let attempt = 0; identified && attempt < 6 && count === null; attempt++) {
       try {
-        const res = await fetch(`https://${host}/api/listings?countOnly=1`, { headers: { "Cache-Control": "no-store" } });
+        const res = await fetch(`https://${host}/api/listings?countOnly=1`, { redirect: "manual", headers: { "Cache-Control": "no-store" } });
         if (res.status === 200) count = parseListingsCount(await res.text());
       } catch {
         // retry
@@ -708,7 +808,9 @@ const commands: Record<string, Command> = {
   async report() {
     const state = loadState();
     let aliasNow: string | null | undefined;
-    if (process.env.JOB_STATUS !== "success" && process.env.VERCEL_TOKEN && process.env.VERCEL_ORG_ID) {
+    // No Vercel call unless guard 4 already read the baseline: an early guard
+    // rejection must make no Vercel or database call at all.
+    if (shouldReadAlias(state, process.env.JOB_STATUS ?? "unknown") && process.env.VERCEL_TOKEN && process.env.VERCEL_ORG_ID) {
       try {
         aliasNow = (await getDeployment(state.domain ?? domain(), vercelConfig(false)))?.id ?? null;
       } catch {

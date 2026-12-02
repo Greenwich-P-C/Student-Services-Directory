@@ -122,7 +122,7 @@ environment. Never point it at production data.
 | --- | --- |
 | GitHub environments `production` and `rehearsal` | Secrets `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `DATABASE_URL_UNPOOLED` and `EMAIL_HASH_KEY`. Use each environment's own values. |
 | GitHub environment `production` | Deployment branches limited to `main`, so only the workflow file on `main` can read the secrets. |
-| GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). Set it on `rehearsal`. |
+| GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). **Required** on `rehearsal`: the workflow refuses to run without it, and refuses a domain served by a different Vercel project than `VERCEL_PROJECT_ID`. |
 | Vercel project, Settings, Git | Repository disconnected. `vercel.json` also turns Git deployments off for every branch. |
 | Vercel project, Build Command | `npm run db:apply-artwork && npm run build`. The workflow runs the migrations, so the build never does. |
 | Vercel project, Deployment Protection | Standard Protection on. It keeps the staged deployment's generated URL private until migration finishes. The workflow refuses to continue if an anonymous request to that URL succeeds. |
@@ -168,15 +168,21 @@ Set these in the Vercel project's environment settings.
    Guards 1 to 3 make no Vercel or database call. Guard 4 only reads.
 4. The workflow runs `vercel deploy --prod --skip-domain`, which builds on
    Vercel and leaves `greenwichpnc.org.au` on the old deployment. A failed
-   build stops the run before the database is touched.
-5. It checks that an anonymous request to the staged URL is refused.
+   build stops the run before any migration writes. (Guard 4 and the build's
+   artwork step only read the database.) It then checks that the deployment
+   belongs to the configured project and targets production.
+5. It checks that Deployment Protection is on for the project, and that an
+   anonymous request to both `/` and `/api/listings?countOnly=1` on the staged
+   URL is refused. An error page from the app itself does not satisfy this.
 6. It runs `npm ci` and `npm run db:migrate` at the resolved SHA, then records
    the applied migrations before and after. A migration failure stops the run
-   and the domain stays on the old deployment.
+   and the domain stays on the old deployment. The workflow refuses to promote
+   unless every migration the ref expected shows as applied.
 7. It promotes the build and verifies, in this order: the production alias
    resolves to the promoted deployment ID, the deployment's `gitSha` equals the
    resolved SHA, and `/api/listings?countOnly=1` answers 200 with a numeric
-   `count`.
+   `count`. The smoke request runs only after the first two pass and does not
+   follow redirects.
 8. The job summary shows the SHA, the deployment ID, the alias result, the
    `gitSha` match, the migrations before, after and committed, and the smoke
    test. If a check fails the job goes red and the summary links the recovery
@@ -216,14 +222,25 @@ columns and indexes, and make constraints looser. Ship drops and renames in a
 later release, once no live code uses them.
 
 Mark a migration that drops or renames anything with a line `-- contract`.
-Guard 4 then lets it deploy only on its own, once the release that stopped
-using the column is the one serving. Unmarked destructive SQL gets no such
-protection, so mark it.
+Guard 4 then lets it deploy only on its own, and only while the serving
+deployment's migrations equal the applied set. That catches a contract
+migration bundled with other files and one dispatched while the serving
+release is behind the schema.
+
+Guard 4 reads migration files, not application code. It cannot tell whether the
+serving release still uses the column. Ship the release that stops using it
+first, check that it is the one serving, and only then dispatch the contract
+migration. A release that changes only code leaves the migration set the same,
+so the guard cannot tell one that stopped using the column from one that did
+not. Unmarked destructive SQL gets no protection at all, so mark it.
 
 ### Recover from a failed deploy
 
 **The migration failed partway.** The old app keeps serving, because the build
-was never promoted. The summary lists the files that committed. The runner
+was never promoted. The summary lists the files that committed. If the run was
+cancelled or hit a timeout, the summary may be missing: query the production
+`schema_migrations` table directly to see which files committed, and check which
+deployment the production alias points at, before dispatching again. The runner
 stops at the first failing file, and that file never committed. Fix the file in
 a PR instead of appending a new migration, merge it, and dispatch again. Files
 that already committed are skipped.

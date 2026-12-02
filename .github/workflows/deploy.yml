@@ -93,6 +93,7 @@ jobs:
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
         run: node "$DEPLOY_CLI" guard-schema
@@ -110,6 +111,8 @@ jobs:
           persist-credentials: false
 
       - name: Build on Vercel without moving the domain
+        # Step limits leave time for the always() readbacks inside the job limit.
+        timeout-minutes: 20
         working-directory: app
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -118,7 +121,12 @@ jobs:
         run: node "$DEPLOY_CLI" deploy
 
       - name: Check that the staged URL refuses anonymous requests
+        timeout-minutes: 5
         working-directory: trusted
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: node "$DEPLOY_CLI" check-staged
 
       - name: Install dependencies for the migration
@@ -126,6 +134,7 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Migrate the database
+        timeout-minutes: 10
         working-directory: app
         env:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
@@ -142,6 +151,7 @@ jobs:
         run: node "$DEPLOY_CLI" migrations-after
 
       - name: Promote the deployment
+        timeout-minutes: 8
         working-directory: app
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -150,6 +160,7 @@ jobs:
         run: node "$DEPLOY_CLI" promote
 
       - name: Verify production
+        timeout-minutes: 8
         working-directory: trusted
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}

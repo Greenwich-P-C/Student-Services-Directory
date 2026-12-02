@@ -1,26 +1,31 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   checkCi,
+  domainFor,
   evaluateCiRun,
   evaluateProduction,
   evaluateRebuild,
   evaluateSchema,
+  evaluateStaged,
   hasContractMarker,
   isOnMain,
   isStagedRefused,
   migrationNamesAt,
   parseDeployment,
   parseListingsCount,
+  parseProtection,
   readAppliedMigrations,
   readMigrationsAt,
   renderReport,
   resolveSha,
   selectCiRun,
+  shouldReadAlias,
   teamQuery,
+  unappliedMigrations,
   validateRefInput,
   type RunsApi,
   type WorkflowRun,
@@ -92,7 +97,32 @@ describe("guard 2: CI green on the exact commit", () => {
     const verdict = await checkCi(api, SHA);
     expect(verdict.ok).toBe(false);
     expect(verdict.message).toContain("failure");
-    expect(calls).toEqual(["run 7", "attempt 7/2"]);
+    expect(calls).toEqual(["run 7", "attempt 7/2", "run 7"]);
+  });
+
+  it("fails closed when the listing is newer than the run read (a re-run is starting)", async () => {
+    // Listing shows attempt 2 queued; the run detail still shows attempt 1 (green).
+    const api: RunsApi = {
+      listRuns: async () => [run({ id: 7, run_attempt: 2, status: "queued", conclusion: null })],
+      getRun: async (id) => run({ id, run_attempt: 1 }),
+      getAttempt: async (id, attempt) => run({ id, run_attempt: attempt }),
+    };
+    const verdict = await checkCi(api, SHA);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.message).toContain("CI changed while it was being checked");
+  });
+
+  it("fails closed when a re-run starts between reading the run and its attempt", async () => {
+    let reads = 0;
+    const api: RunsApi = {
+      listRuns: async () => [run({ id: 7 })],
+      // First read: attempt 1 (green). Second read: attempt 2 has begun.
+      getRun: async (id) => run({ id, run_attempt: ++reads === 1 ? 1 : 2, status: "in_progress", conclusion: null }),
+      getAttempt: async (id, attempt) => run({ id, run_attempt: attempt }),
+    };
+    const verdict = await checkCi(api, SHA);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.message).toContain("CI changed while it was being checked");
   });
 
   it("refuses a re-run that is still running", async () => {
@@ -138,6 +168,11 @@ describe("guard 3: the ref can be rebuilt", () => {
         message: "this revision predates the current build; use Vercel Instant Rollback for it",
       });
     }
+  });
+
+  it("refuses blank or whitespace-only scripts", () => {
+    expect(evaluateRebuild(pkg({ "db:apply-artwork": "x", "db:migrate": "" })).ok).toBe(false);
+    expect(evaluateRebuild(pkg({ "db:apply-artwork": "  ", "db:migrate": "y" })).ok).toBe(false);
   });
 
   it("refuses a missing or unparsable package.json", () => {
@@ -261,11 +296,60 @@ describe("staged URL and smoke checks", () => {
   });
 });
 
+describe("promotion gates", () => {
+  it("lists expected migrations the readback does not show as applied", () => {
+    expect(unappliedMigrations(["0013_a.sql", "0014_b.sql"], ["0013_a.sql"])).toEqual(["0014_b.sql"]);
+    expect(unappliedMigrations([], ["0001_a.sql"])).toEqual([]);
+    expect(unappliedMigrations(["0013_a.sql"], ["0001_a.sql", "0013_a.sql"])).toEqual([]);
+  });
+
+  it("treats an unread applied set or pending set as not applied", () => {
+    expect(unappliedMigrations(["0013_a.sql"], undefined)).toHaveLength(1);
+    expect(unappliedMigrations(undefined, [])).toHaveLength(1);
+  });
+
+  it("reads Deployment Protection from the project, not from a 401 or 403", () => {
+    expect(parseProtection({ ssoProtection: { deploymentType: "all_except_custom_domains" } })).toBe(true);
+    expect(parseProtection({ ssoProtection: null })).toBe(false);
+    expect(parseProtection({})).toBe(false);
+    expect(parseProtection(null)).toBe(false);
+    expect(parseProtection({ ssoProtection: {} })).toBe(false);
+  });
+
+  it("requires the staged deployment to be a production build of the configured project", () => {
+    const staged = { id: "dpl_2", url: "x", readyState: "READY", target: "production", projectId: "prj_1", gitSha: SHA };
+    expect(evaluateStaged(staged, "prj_1").ok).toBe(true);
+    expect(evaluateStaged({ ...staged, projectId: "prj_other" }, "prj_1").ok).toBe(false);
+    expect(evaluateStaged({ ...staged, projectId: null }, "prj_1").ok).toBe(false);
+    expect(evaluateStaged({ ...staged, target: "preview" }, "prj_1").ok).toBe(false);
+    expect(evaluateStaged({ ...staged, target: null }, "prj_1").ok).toBe(false);
+  });
+
+  it("falls back to the default domain for production only", () => {
+    expect(domainFor("production", undefined)).toBe("greenwichpnc.org.au");
+    expect(domainFor("production", " example.org ")).toBe("example.org");
+    expect(() => domainFor("rehearsal", "")).toThrow("PRODUCTION_DOMAIN");
+    expect(() => domainFor("rehearsal", undefined)).toThrow("PRODUCTION_DOMAIN");
+    expect(domainFor("rehearsal", "rehearsal.example.org")).toBe("rehearsal.example.org");
+    expect(() => domainFor("production", "bad host/")).toThrow("not a hostname");
+  });
+
+  it("reads the alias in the report only after guard 4 recorded a baseline, and never after a success", () => {
+    expect(shouldReadAlias({}, "failure")).toBe(false);
+    expect(shouldReadAlias({ guards: { "1 on main": "pass" } }, "failure")).toBe(false);
+    expect(shouldReadAlias({ servingBefore: { id: "dpl_1", gitSha: null } }, "failure")).toBe(true);
+    expect(shouldReadAlias({ servingBefore: { id: null, gitSha: null } }, "failure")).toBe(true);
+    expect(shouldReadAlias({ servingBefore: { id: "dpl_1", gitSha: null } }, "success")).toBe(false);
+    expect(shouldReadAlias({ servingBefore: { id: "dpl_1", gitSha: null }, promoted: true }, "failure")).toBe(false);
+  });
+});
+
 describe("Vercel responses and production checks", () => {
   it("reads gitSha, and falls back to a Git deployment's commit", () => {
     expect(parseDeployment({ id: "dpl_1", url: "x.vercel.app", readyState: "READY", meta: { gitSha: SHA } }).gitSha).toBe(SHA);
     expect(parseDeployment({ id: "dpl_1", meta: { githubCommitSha: "c".repeat(40) } }).gitSha).toBe("c".repeat(40));
-    expect(parseDeployment({ id: "dpl_1" })).toMatchObject({ gitSha: null, readyState: "UNKNOWN" });
+    expect(parseDeployment({ id: "dpl_1" })).toMatchObject({ gitSha: null, readyState: "UNKNOWN", projectId: null });
+    expect(parseDeployment({ id: "dpl_1", projectId: "prj_1", target: "production" })).toMatchObject({ projectId: "prj_1", target: "production" });
     expect(() => parseDeployment({})).toThrow("without an id");
   });
 
@@ -344,11 +428,18 @@ describe("ref input and git guards", () => {
       git("update-ref", "refs/remotes/origin/main", onMain);
       git("switch", "-q", "-c", "feature");
       writeFileSync(path.join(dir, "db/migrations/0003_c.sql"), "SELECT 3;\n");
+      // A non-ASCII name, which git quotes in ls-tree output unless told not to.
+      writeFileSync(path.join(dir, "db/migrations/0004_rénames.sql"), "-- contract\nSELECT 4;\n");
+      // A symlink is not a regular file, so the runner's readFile cannot treat it as a migration.
+      symlinkSync("0003_c.sql", path.join(dir, "db/migrations/0005_link.sql"));
       git("add", ".");
       git("commit", "-q", "-m", "two");
       unmerged = git("rev-parse", "HEAD");
       git("update-ref", "refs/remotes/origin/feature", unmerged);
       git("tag", "v1", onMain);
+      // Tags that shadow the remote-tracking branches under a short-name lookup.
+      git("tag", "origin/main", unmerged);
+      git("tag", "main", unmerged);
     });
 
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -375,10 +466,31 @@ describe("ref input and git guards", () => {
       expect(() => resolveSha("does-not-exist", onMain, dir)).toThrow();
     });
 
-    it("reads migration files at a commit", () => {
+    it("guard 1 is not fooled by a tag named origin/main", () => {
+      // Under a short-name lookup the tag wins and points at the unmerged commit.
+      expect(isOnMain(unmerged, dir)).toBe(false);
+      expect(isOnMain(onMain, dir)).toBe(true);
+    });
+
+    it("resolves a branch name to the remote-tracking branch, not a tag of the same name", () => {
+      expect(resolveSha("main", unmerged, dir)).toBe(onMain);
+    });
+
+    it("reads migration files at a commit, including non-ASCII names and excluding symlinks", () => {
       expect(migrationNamesAt(onMain, dir)).toEqual(["0001_a.sql", "0002_drop.sql"]);
-      expect(migrationNamesAt(unmerged, dir)).toEqual(["0001_a.sql", "0002_drop.sql", "0003_c.sql"]);
+      expect(migrationNamesAt(unmerged, dir)).toEqual(["0001_a.sql", "0002_drop.sql", "0003_c.sql", "0004_rénames.sql"]);
       expect(readMigrationsAt(onMain, dir)["0002_drop.sql"]).toContain("-- contract");
+    });
+
+    it("guard 4 sees a contract migration with a non-ASCII name next to another pending file", () => {
+      const verdict = evaluateSchema({
+        applied: ["0001_a.sql", "0002_drop.sql"],
+        refMigrations: readMigrationsAt(unmerged, dir),
+        serving: ["0001_a.sql", "0002_drop.sql"],
+      });
+      expect(verdict.contractPending).toEqual(["0004_rénames.sql"]);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.message).toContain("must ship alone");
     });
   });
 });
