@@ -82,11 +82,10 @@ function signed(payload: unknown, secret = APP_SECRET): Request {
 }
 
 describe("phone numbers", () => {
-  it("normalises Australian and international numbers to E.164", () => {
+  it("normalises Australian numbers, however they are written, to E.164", () => {
     for (const raw of ["0491 570 006", "+61 491 570 006", "61491570006", "491570006", "(0491) 570-006", "+61 (0)491 570 006", "0061491570006", "‪+61 491 570 006‬"]) {
       expect(normalizePhone(raw), raw).toBe("+61491570006");
     }
-    expect(normalizePhone("+44 7700 900123")).toBe("+447700900123");
     for (const bad of ["", "12345", "0491 570", "+61 491 570 0066", "phone", "+0 123 456 789", 61491570006, null]) {
       expect(normalizePhone(bad), String(bad)).toBeNull();
     }

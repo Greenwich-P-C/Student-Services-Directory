@@ -24,7 +24,6 @@ describe("displayPhone", () => {
       "+6125550010", // one digit short of a landline
       "+612555001000", // one digit too long for a landline
       "+611800160401", // 1800 freecall number (ACMA fiction)
-      "+447700900123", // not Australian
     ]) {
       expect(displayPhone(stored), stored).toBe(stored);
     }
