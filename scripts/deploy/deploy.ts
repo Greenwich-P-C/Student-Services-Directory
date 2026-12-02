@@ -116,12 +116,82 @@ export function evaluateRebuild(packageJson: string | null): Verdict {
     return typeof body !== "string" || body.trim() === "";
   });
   if (missing.length) return refusal;
-  // npm runs a pre-hook just before the migration runner reads its files, after
-  // the workflow has compared them with what guard 4 approved.
-  if (typeof scripts["predb:migrate"] === "string") {
-    return { ok: false, message: 'package.json defines "predb:migrate", which runs after the migration files are checked. Remove it.' };
-  }
   return { ok: true, message: "package.json defines db:apply-artwork and db:migrate" };
+}
+
+/**
+ * The build and migration commands this workflow supports, exactly. Guard 3
+ * compares the ref against these instead of searching commands for anything
+ * that looks like a migration: every spelling outside the list is refused.
+ * Change a script and this list in the same PR; once merged, the workflow on
+ * main accepts the new value. A historical ref with other values is refused,
+ * like one that predates the build chain.
+ */
+export const CUTOVER_BUILD_COMMAND = "npm run db:apply-artwork && npm run build";
+export const SUPPORTED_SCRIPTS: Readonly<Record<string, string>> = {
+  build: "next build",
+  "db:apply-artwork": "node --env-file-if-exists=.env.local --import tsx scripts/apply-site-artwork.ts",
+  "db:migrate": "node --env-file-if-exists=.env.local --import tsx scripts/migrate.ts",
+};
+/** npm runs these around install, the build chain or the migration. None may exist. */
+export const FORBIDDEN_HOOKS = [
+  "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies",
+  "prebuild", "postbuild", "predb:apply-artwork", "postdb:apply-artwork", "predb:migrate", "postdb:migrate",
+];
+/** vercel.json keys that configure routing or scheduling only. Any other key (build, install or ignore commands, builders) is refused. */
+export const ALLOWED_VERCEL_KEYS = ["$schema", "regions", "git", "crons", "headers", "redirects", "rewrites", "cleanUrls", "trailingSlash"];
+
+/** Guard 3: the ref's build and migration configuration is exactly the supported one. */
+export function evaluateRefBuildConfig(packageJson: string | null, vercelJson: string | null): Verdict {
+  const problems: string[] = [];
+  let scripts: Record<string, unknown> = {};
+  try {
+    scripts = (packageJson ? (JSON.parse(packageJson) as { scripts?: Record<string, unknown> }).scripts : undefined) ?? {};
+  } catch {
+    return { ok: false, message: "the ref's package.json is not valid JSON" };
+  }
+  for (const [name, expected] of Object.entries(SUPPORTED_SCRIPTS)) {
+    if (scripts[name] !== expected) problems.push(`package.json script "${name}" is ${JSON.stringify(scripts[name] ?? null)}, expected ${JSON.stringify(expected)}`);
+  }
+  for (const hook of FORBIDDEN_HOOKS) {
+    if (hook in scripts) problems.push(`package.json defines the "${hook}" hook`);
+  }
+  if (vercelJson !== null) {
+    let config: unknown;
+    try {
+      config = JSON.parse(vercelJson);
+    } catch {
+      return { ok: false, message: "the ref's vercel.json is not valid JSON" };
+    }
+    if (typeof config !== "object" || config === null || Array.isArray(config)) {
+      problems.push("vercel.json is not an object");
+    } else {
+      for (const key of Object.keys(config)) {
+        if (!ALLOWED_VERCEL_KEYS.includes(key)) problems.push(`vercel.json sets "${key}"`);
+      }
+    }
+  }
+  return problems.length
+    ? { ok: false, message: `the ref's build configuration is not the supported one: ${problems.join("; ")}. Update SUPPORTED_SCRIPTS in scripts/deploy/deploy.ts in the same PR if the change is intended.` }
+    : { ok: true, message: "the ref's build configuration is the supported one" };
+}
+
+/**
+ * Guard 4: the Vercel project builds with exactly the cutover command and runs
+ * no other command of its own. Until cutover changes the build command, this
+ * keeps production dispatch closed whatever the ref contains.
+ */
+export function evaluateProjectBuildSettings(project: unknown): Verdict {
+  const p = (project ?? {}) as Record<string, unknown>;
+  const empty = (v: unknown) => v === undefined || v === null || v === "";
+  const problems: string[] = [];
+  if (p.buildCommand !== CUTOVER_BUILD_COMMAND) problems.push(`its build command is ${JSON.stringify(p.buildCommand ?? null)}, expected ${JSON.stringify(CUTOVER_BUILD_COMMAND)}`);
+  if (!empty(p.installCommand)) problems.push(`it sets an install command (${JSON.stringify(p.installCommand)})`);
+  if (!empty(p.commandForIgnoringBuildStep)) problems.push("it sets an ignored build step command");
+  if (!empty(p.rootDirectory)) problems.push(`it sets a root directory (${JSON.stringify(p.rootDirectory)})`);
+  return problems.length
+    ? { ok: false, message: `the Vercel project is not set up for build-then-migrate: ${problems.join("; ")}. See cutover step 6.` }
+    : { ok: true, message: "the Vercel project builds with the cutover command" };
 }
 
 export function migrationFiles(names: string[]): string[] {
@@ -545,39 +615,6 @@ export function ledgerMismatch(expected: string[] | undefined, after: string[] |
   ];
 }
 
-/**
- * The build that Vercel will run must not migrate: the workflow migrates only
- * after the build succeeds. Checks the project's build command, a
- * `buildCommand` override in the ref's vercel.json, and the ref's npm build
- * scripts. A heuristic on the command text, so it looks for the migration
- * entry points this repository has.
- */
-export function evaluateBuildCommand(projectBuildCommand: unknown, vercelJson: string | null, packageJson: string | null): Verdict {
-  const migrates = (s: unknown) => typeof s === "string" && /db:migrate|scripts\/migrate|migrate\.ts/.test(s);
-  const sources: string[] = [];
-  let override: unknown = undefined;
-  try {
-    override = vercelJson ? (JSON.parse(vercelJson) as { buildCommand?: unknown }).buildCommand : undefined;
-  } catch {
-    return { ok: false, message: "the ref's vercel.json is not valid JSON" };
-  }
-  const effective = override ?? projectBuildCommand;
-  if (migrates(effective)) sources.push(`${override !== undefined ? "vercel.json buildCommand" : "Vercel project build command"} "${String(effective)}"`);
-  try {
-    const scripts = (packageJson ? (JSON.parse(packageJson) as { scripts?: Record<string, unknown> }).scripts : undefined) ?? {};
-    for (const name of ["prebuild", "build", "postbuild", "db:apply-artwork"]) {
-      if (migrates(scripts[name])) sources.push(`package.json script "${name}"`);
-    }
-  } catch {
-    return { ok: false, message: "the ref's package.json is not valid JSON" };
-  }
-  return sources.length
-    ? {
-        ok: false,
-        message: `the Vercel build would run migrations before the workflow can (${sources.join("; ")}). Set the build command to "npm run db:apply-artwork && npm run build" first (cutover step 6).`,
-      }
-    : { ok: true, message: "the build does not migrate" };
-}
 
 /** A Vercel API GET that answers null for 404. */
 async function vercelGetOrNull(pathname: string, cfg: VercelConfig): Promise<unknown | null> {
@@ -801,8 +838,11 @@ const commands: Record<string, Command> = {
 
   async "guard-rebuild"() {
     const sha = loadState().sha ?? "";
-    const verdict = evaluateRebuild(readFileAt(sha, "package.json", cwd()));
+    const packageJson = readFileAt(sha, "package.json", cwd());
+    const verdict = evaluateRebuild(packageJson);
     if (!verdict.ok) throw new Error(verdict.message);
+    const config = evaluateRefBuildConfig(packageJson, readFileAt(sha, "vercel.json", cwd()));
+    if (!config.ok) throw new Error(config.message);
     recordGuard("3 rebuildable", "pass");
   },
 
@@ -834,13 +874,9 @@ const commands: Record<string, Command> = {
       );
     }
     // Build before migrate holds only if the build itself does not migrate.
-    // Until cutover the project's build command still runs db:migrate, so this
-    // also keeps production dispatch closed until the cutover changes it.
-    const build = evaluateBuildCommand(
-      (project as Record<string, unknown> | null)?.buildCommand,
-      readFileAt(sha, "vercel.json", dir),
-      readFileAt(sha, "package.json", dir),
-    );
+    // Guard 3 fixed the ref's side; this fixes the project's side, and keeps
+    // production dispatch closed until cutover changes the build command.
+    const build = evaluateProjectBuildSettings(project);
     if (!build.ok) throw new Error(build.message);
 
     let servingMigrations: string[] | null = null;

@@ -158,7 +158,10 @@ jobs:
         env:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           EMAIL_HASH_KEY: ${{ secrets.EMAIL_HASH_KEY }}
-        run: npm run db:migrate
+        # --ignore-scripts runs only db:migrate itself, never a pre- or post-hook,
+        # so nothing runs between the file check above and the runner. Guard 3
+        # has already pinned the db:migrate script to the supported command.
+        run: npm run --ignore-scripts db:migrate
 
       - name: Record the applied migrations
         # Runs after a failed or cancelled migrate too, so the summary shows

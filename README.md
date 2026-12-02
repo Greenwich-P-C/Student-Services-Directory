@@ -126,11 +126,25 @@ Use an isolated Vercel project and a synthetic database for the `rehearsal`
 environment. Never point it at production data. Set that project's build
 command (below) before the first rehearsal dispatch.
 
-Guard 4 refuses to build while the Vercel project's build command, a
-`buildCommand` in the ref's `vercel.json`, or the ref's npm build scripts run
-`db:migrate`. A build that migrates would change the database before the
-workflow knows the build succeeded. Until cutover step 6 changes the live build
-command, this keeps production dispatch closed.
+A build that migrates would change the database before the workflow knows the
+build succeeded, so the workflow accepts exactly one build configuration and
+refuses everything else:
+
+- The Vercel project's build command is exactly
+  `npm run db:apply-artwork && npm run build`, and it sets no install command,
+  ignored build step command or root directory. Until cutover step 6 changes
+  the live build command, this keeps production dispatch closed.
+- The ref's `build`, `db:apply-artwork` and `db:migrate` scripts equal the
+  values in `SUPPORTED_SCRIPTS` in `scripts/deploy/deploy.ts`, and
+  `package.json` defines no install, `prepare` or pre/post hook for those
+  scripts, even an unused one.
+- The ref's `vercel.json` sets only routing and scheduling keys (`regions`,
+  `git`, `crons`, `headers`, `redirects`, `rewrites`, `cleanUrls`,
+  `trailingSlash`), never a build, install or ignore command or a builder.
+
+To change one of those scripts, update `SUPPORTED_SCRIPTS` in the same PR. Once
+it merges, the workflow on `main` accepts the new value, and older refs with the
+old value are refused like any revision that predates the current build.
 
 | Where | Setting |
 | --- | --- |
@@ -138,7 +152,7 @@ command, this keeps production dispatch closed.
 | GitHub environment `production` | Deployment branches limited to `main`, so only the workflow file on `main` can read the secrets. |
 | GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). **Required** on `rehearsal`. The workflow refuses a domain that is not a verified production domain of the `VERCEL_PROJECT_ID` project: unverified, redirecting, assigned to a Git branch, or served by another project. Use a custom domain for the rehearsal project too, because Standard Protection also covers `*.vercel.app` hostnames and would refuse the smoke test. |
 | Vercel project, Settings, Git | At cutover: repository disconnected. `vercel.json` then turns Git deployments off for every branch. |
-| Vercel project, Build Command | At cutover: `npm run db:apply-artwork && npm run build`. The workflow runs the migrations, so the build never does. |
+| Vercel project, Build and Development Settings | At cutover: Build Command exactly `npm run db:apply-artwork && npm run build`; Install Command, Ignored Build Step and Root Directory left at their defaults. The workflow runs the migrations, so the build never does. |
 | Vercel project, Deployment Protection | Standard Protection (Vercel's `all_except_custom_domains`). It keeps the staged deployment's generated URL private until migration finishes and leaves the custom domain public. The workflow refuses to build under any other mode, including "All Deployments", which would also block the public site, and refuses to migrate if an anonymous request to the staged URL succeeds. |
 
 The `EMAIL_HASH_KEY` secret must equal the key the deployed app reads. Keep the
@@ -172,8 +186,8 @@ Set these in the Vercel project's environment settings.
    | --- | --- |
    | 1. On `main` | The SHA is not reachable from `origin/main`. |
    | 2. CI green | The newest `ci.yml` push run on `main` for that exact SHA, at its latest attempt, is not completed and successful. A pending run fails with "CI still running", and no run fails with "no CI result". A green PR run never counts. |
-   | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`, or defines a `predb:migrate` hook. Use Instant Rollback for that revision. |
-   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or `db` or `db/migrations` is not a real directory, or a migration-named entry is not a regular file (a symlink, say). Or the domain is not a verified production domain of the configured Vercel project (including one assigned to a branch or custom environment), Deployment Protection is not Standard Protection, or the build would run `db:migrate`. |
+   | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate` (use Instant Rollback for that revision), or its build configuration is not exactly the supported one described under "One-time setup". |
+   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or `db` or `db/migrations` is not a real directory, or a migration-named entry is not a regular file (a symlink, say). Or the domain is not a verified production domain of the configured Vercel project (including one assigned to a branch or custom environment), Deployment Protection is not Standard Protection, or the project's build settings are not exactly the cutover ones. |
 
    `allow_unmerged` skips guards 1 and 2, and the summary opens with a warning.
    Guards 3 and 4 always apply, and the override still runs the ref's
@@ -193,7 +207,8 @@ Set these in the Vercel project's environment settings.
    itself would also pass it, so the project setting is the real control.
 6. It runs `npm ci` at the resolved SHA, checks that the migration files on
    disk are exactly the names and contents guard 4 approved from the Git tree,
-   then runs `npm run db:migrate` and records the applied migrations before and
+   then runs `npm run --ignore-scripts db:migrate` (no npm hook can run between
+   the check and the runner) and records the applied migrations before and
    after. A migration failure stops the run and the domain stays on the old
    deployment. The workflow refuses to promote unless the applied set equals
    the approved set exactly: a missing row (a migration that did not apply, or

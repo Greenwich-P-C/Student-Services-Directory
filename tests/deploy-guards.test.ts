@@ -8,7 +8,11 @@ import {
   checkCi,
   domainFor,
   diskMigrationMismatch,
-  evaluateBuildCommand,
+  CUTOVER_BUILD_COMMAND,
+  evaluateProjectBuildSettings,
+  evaluateRefBuildConfig,
+  FORBIDDEN_HOOKS,
+  SUPPORTED_SCRIPTS,
   evaluateCiRun,
   evaluateProduction,
   evaluateProjectDomain,
@@ -174,12 +178,6 @@ describe("guard 3: the ref can be rebuilt", () => {
     }
   });
 
-  it("refuses a predb:migrate hook, which runs after the migration files are checked", () => {
-    const verdict = evaluateRebuild(pkg({ "db:apply-artwork": "x", "db:migrate": "y", "predb:migrate": "node gen.js" }));
-    expect(verdict.ok).toBe(false);
-    expect(verdict.message).toContain("predb:migrate");
-  });
-
   it("refuses blank or whitespace-only scripts", () => {
     expect(evaluateRebuild(pkg({ "db:apply-artwork": "x", "db:migrate": "" })).ok).toBe(false);
     expect(evaluateRebuild(pkg({ "db:apply-artwork": "  ", "db:migrate": "y" })).ok).toBe(false);
@@ -318,21 +316,69 @@ describe("promotion gates", () => {
     expect(ledgerMismatch([], ["0001_a.sql"])).toEqual(["0001_a.sql applied but never approved by guard 4"]);
   });
 
-  it("refuses a build that would migrate before the workflow does", () => {
+  describe("supported build configuration (exact allowlists)", () => {
+    const supported = { ...SUPPORTED_SCRIPTS, dev: "next dev", "db:seed": "node scripts/seed.ts" };
     const pkg = (scripts: Record<string, string>) => JSON.stringify({ scripts });
-    const good = pkg({ build: "next build", "db:apply-artwork": "node --import tsx scripts/apply-site-artwork.ts" });
-    expect(evaluateBuildCommand("npm run db:apply-artwork && npm run build", null, good).ok).toBe(true);
-    expect(evaluateBuildCommand(null, null, good).ok).toBe(true);
-    // Today's pre-cutover build command: production dispatch stays closed until cutover changes it.
-    const today = evaluateBuildCommand("npm run db:migrate && npm run db:apply-artwork && npm run build", null, good);
-    expect(today.ok).toBe(false);
-    expect(today.message).toContain("Vercel project build command");
-    // A vercel.json override replaces the project setting, in either direction.
-    expect(evaluateBuildCommand("npm run build", JSON.stringify({ buildCommand: "npm run db:migrate && next build" }), good).message).toContain("vercel.json buildCommand");
-    expect(evaluateBuildCommand("npm run db:migrate", JSON.stringify({ buildCommand: "npm run build" }), good).ok).toBe(true);
-    expect(evaluateBuildCommand(null, null, pkg({ build: "node scripts/migrate.ts && next build" })).message).toContain('script "build"');
-    expect(evaluateBuildCommand(null, null, pkg({ prebuild: "npm run db:migrate", build: "next build" })).message).toContain('script "prebuild"');
-    expect(evaluateBuildCommand(null, "{", good).ok).toBe(false);
+    const vercelJson = JSON.stringify({ regions: ["syd1"], git: { deploymentEnabled: { "**": false } }, crons: [] });
+
+    it("accepts the repository's own package.json and vercel.json", () => {
+      const repoPkg = readFileSync(path.resolve("package.json"), "utf8");
+      const repoVercel = readFileSync(path.resolve("vercel.json"), "utf8");
+      expect(evaluateRefBuildConfig(repoPkg, repoVercel)).toMatchObject({ ok: true });
+      expect(evaluateRefBuildConfig(pkg(supported), vercelJson).ok).toBe(true);
+      expect(evaluateRefBuildConfig(pkg(supported), null).ok).toBe(true);
+    });
+
+    it("refuses any other value for a supported script, however it is spelled", () => {
+      // Each of these would run a migration inside the Vercel build or around the runner.
+      const variants: Record<string, string>[] = [
+        { build: "npm run prepare-release && next build" },
+        { build: "node scripts/migrate.ts && next build" },
+        { "db:apply-artwork": "npm run db:migrate && node --import tsx scripts/apply-site-artwork.ts" },
+        { "db:migrate": "node scripts/normalise.js && node --import tsx scripts/migrate.ts" },
+      ];
+      for (const change of variants) {
+        const verdict = evaluateRefBuildConfig(pkg({ ...supported, ...change }), vercelJson);
+        expect(verdict.ok).toBe(false);
+        expect(verdict.message).toContain(`script "${Object.keys(change)[0]}"`);
+      }
+      expect(evaluateRefBuildConfig(pkg({ build: "next build" }), null).message).toContain('"db:migrate" is null');
+    });
+
+    it("refuses every npm hook around install, the build chain and the migration, used or not", () => {
+      for (const hook of FORBIDDEN_HOOKS) {
+        const verdict = evaluateRefBuildConfig(pkg({ ...supported, [hook]: "echo hi" }), vercelJson);
+        expect(verdict.ok).toBe(false);
+        expect(verdict.message).toContain(`"${hook}" hook`);
+      }
+      expect(FORBIDDEN_HOOKS).toEqual(expect.arrayContaining(["predb:apply-artwork", "predb:migrate", "postdb:migrate", "prebuild", "prepare", "postinstall"]));
+    });
+
+    it("refuses vercel.json keys that run commands or pick a builder", () => {
+      for (const key of ["buildCommand", "installCommand", "ignoreCommand", "builds", "framework", "outputDirectory"]) {
+        const config = { regions: ["syd1"], [key]: "npm run build" };
+        const verdict = evaluateRefBuildConfig(pkg(supported), JSON.stringify(config));
+        expect(verdict.ok).toBe(false);
+        expect(verdict.message).toContain(`vercel.json sets "${key}"`);
+      }
+      expect(evaluateRefBuildConfig(pkg(supported), "{").ok).toBe(false);
+      expect(evaluateRefBuildConfig(pkg(supported), "[]").ok).toBe(false);
+    });
+
+    it("requires the project to build with exactly the cutover command and run nothing else", () => {
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, installCommand: null, rootDirectory: null })).toMatchObject({ ok: true });
+      // Today's pre-cutover command: production dispatch stays closed until cutover changes it,
+      // whatever the ref's own vercel.json says.
+      const today = evaluateProjectBuildSettings({ buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" });
+      expect(today.ok).toBe(false);
+      expect(today.message).toContain("build command");
+      expect(evaluateProjectBuildSettings({ buildCommand: null }).ok).toBe(false);
+      expect(evaluateProjectBuildSettings({ buildCommand: "npm run build" }).ok).toBe(false);
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, installCommand: "npm i && npm run db:migrate" }).message).toContain("install command");
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, commandForIgnoringBuildStep: "npm run db:migrate" }).message).toContain("ignored build step");
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, rootDirectory: "apps/web" }).message).toContain("root directory");
+      expect(evaluateProjectBuildSettings(null).ok).toBe(false);
+    });
   });
 
   it("treats an unread applied set or pending set as not applied", () => {
@@ -502,9 +548,13 @@ describe("commands, run as the workflow runs them", () => {
     );
     // An empty database: schema_migrations does not exist yet.
     writeFileSync(psql, "#!/bin/sh\necho f\n", { mode: 0o755 });
-    writeFileSync(vercel, '#!/bin/sh\necho "$*" >> "$VERCEL_LOG"\n', { mode: 0o755 });
+    // Logs its arguments; `deploy` prints a deployment URL as the real CLI does.
+    writeFileSync(vercel, '#!/bin/sh\necho "$*" >> "$VERCEL_LOG"\nif [ "$1" = deploy ]; then echo https://staged.example; fi\n', { mode: 0o755 });
     mkdirSync(path.join(repo, "db/migrations"), { recursive: true });
     writeFileSync(path.join(repo, "db/migrations/0001_a.sql"), "SELECT 1;\n");
+    // The repository's real build configuration, so guard 3 runs against it.
+    writeFileSync(path.join(repo, "package.json"), readFileSync(path.resolve("package.json"), "utf8"));
+    writeFileSync(path.join(repo, "vercel.json"), readFileSync(path.resolve("vercel.json"), "utf8"));
     const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
     git("init", "-q", "-b", "main");
     git("config", "user.email", "t@example.invalid");
@@ -583,6 +633,35 @@ describe("commands, run as the workflow runs them", () => {
     expect(r.state.promoted).toBe(true);
   });
 
+  it("guard-rebuild accepts the repository's real build configuration and makes no call", () => {
+    const r = runCommand("guard-rebuild", { sha: repoSha });
+    expect(r.out).not.toContain("::error");
+    expect(r.status).toBe(0);
+    expect(r.state.guards).toMatchObject({ "3 rebuildable": "pass" });
+    expect(r.calls).toEqual([]);
+    expect(r.vercelCalls).toEqual([]);
+  });
+
+  it("deploy builds without moving the domain and records the staged production build", () => {
+    const routes: Route[] = [
+      { match: "/v13/deployments/staged.example", body: { id: "dpl_2", url: "staged.example", readyState: "READY", target: "production", projectId: "prj_1", meta: { gitSha: SHA } } },
+    ];
+    const r = runCommand("deploy", { sha: SHA }, vercelEnv, routes);
+    expect(r.out).not.toContain("::error");
+    expect(r.status).toBe(0);
+    expect(r.vercelCalls).toEqual([`deploy --prod --skip-domain --yes --meta gitSha=${SHA}`]);
+    expect(r.state).toMatchObject({ stagedId: "dpl_2", stagedUrl: "staged.example" });
+  });
+
+  it("deploy refuses a staged build of another project", () => {
+    const routes: Route[] = [
+      { match: "/v13/deployments/staged.example", body: { id: "dpl_2", readyState: "READY", target: "production", projectId: "prj_other", meta: { gitSha: SHA } } },
+    ];
+    const r = runCommand("deploy", { sha: SHA }, vercelEnv, routes);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("belongs to project prj_other");
+  });
+
   it("check-migration-files compares the checkout with the approved tree", () => {
     const app = path.join(dir, "app");
     mkdirSync(path.join(app, "db/migrations"), { recursive: true });
@@ -625,10 +704,11 @@ describe("commands, run as the workflow runs them", () => {
 
   describe("guard-schema against Vercel responses", () => {
     const domainRecord = { name: "example.org", projectId: "prj_1", verified: true, redirect: null, gitBranch: null };
+    const goodProject = { ssoProtection: { deploymentType: "all_except_custom_domains" }, buildCommand: CUTOVER_BUILD_COMMAND, installCommand: null };
     const routes = (over: { serving?: Route; domain?: Route; project?: Route } = {}): Route[] => [
       over.serving ?? { match: "/v13/deployments/example.org", status: 404 },
       over.domain ?? { match: "/v9/projects/prj_1/domains/example.org", body: domainRecord },
-      over.project ?? { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all_except_custom_domains" } } },
+      over.project ?? { match: "/v9/projects/prj_1", body: goodProject },
     ];
     const env = { ...vercelEnv, DATABASE_URL_UNPOOLED: "postgres://u@127.0.0.1:1/x" };
     const run = (r: Route[]) => runCommand("guard-schema", { sha: repoSha, domain: "example.org" }, env, r);
@@ -656,16 +736,16 @@ describe("commands, run as the workflow runs them", () => {
     });
 
     it("refuses protection that would also block the public domain", () => {
-      const r = run(routes({ project: { match: "/v9/projects/prj_1", body: { ssoProtection: { deploymentType: "all" } } } }));
+      const r = run(routes({ project: { match: "/v9/projects/prj_1", body: { ...goodProject, ssoProtection: { deploymentType: "all" } } } }));
       expect(r.status).toBe(1);
       expect(r.out).toContain("Standard Protection");
     });
 
     it("refuses while the project's build command still migrates (production stays closed until cutover)", () => {
-      const project = { ssoProtection: { deploymentType: "all_except_custom_domains" }, buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" };
+      const project = { ...goodProject, buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" };
       const r = run(routes({ project: { match: "/v9/projects/prj_1", body: project } }));
       expect(r.status).toBe(1);
-      expect(r.out).toContain("would run migrations before the workflow can");
+      expect(r.out).toContain("not set up for build-then-migrate");
       expect(r.state.guards ?? {}).not.toHaveProperty("4 schema");
     });
 
