@@ -1,64 +1,95 @@
-import type { Metadata } from "next";
 import { addAllowlistEmailAction, removeAllowlistEmailAction } from "@/app/actions/admin";
 import { AdminShell, flashFrom } from "@/components/admin-shell";
 import { AllowlistUpload } from "@/components/allowlist-upload";
 import { allowlistCount } from "@/lib/admin/allowlist";
-import { requireAdminPage } from "@/lib/page";
+import { adminPageMetadata, requireAdminPage } from "@/lib/page";
 
-export const metadata: Metadata = { title: "Parent allowlist" };
+export async function generateMetadata() {
+  return adminPageMetadata("Parent allowlist");
+}
 
 export default async function AllowlistPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { db, viewer } = await requireAdminPage("/admin/allowlist");
+  const { db, viewer, pendingCount } = await requireAdminPage("/admin/allowlist");
   const params = await searchParams;
-  if (!viewer.isAdmin) return <AdminShell current="/admin/allowlist" isAdmin={false} title="Parent allowlist">{null}</AdminShell>;
+  if (!viewer.isAdmin) {
+    return (
+      <AdminShell current="/admin/allowlist" isAdmin={false} title="Parent allowlist">
+        {null}
+      </AdminShell>
+    );
+  }
   const total = await allowlistCount(db);
   return (
-    <AdminShell current="/admin/allowlist" isAdmin title="Parent allowlist" flash={flashFrom(params)}>
-      <p className="lede">
-        Parents on this list can like listings. Likes carry over between school years and stop counting only while a
-        parent is off the list.
-      </p>
-      <p data-testid="allowlist-total">
-        <strong>{total}</strong> {total === 1 ? "parent" : "parents"} on the list.
-      </p>
+    <AdminShell
+      current="/admin/allowlist"
+      isAdmin
+      title="Parent allowlist"
+      lede="Parents on this list can sign in and like listings. Likes carry over between school years and pause only while a parent is off the list."
+      pendingCount={pendingCount}
+      flash={flashFrom(params)}
+    >
+      <div className="stack admin-sections">
+        <section className="box admin-allowlist-hero" aria-label="Allowlist summary">
+          <div className="admin-allowlist-stat" data-testid="allowlist-total">
+            <span className="admin-hero-number">{total}</span>{" "}
+            <span className="admin-hero-label">{total === 1 ? "parent" : "parents"} on the list</span>
+          </div>
+          <p className="hint admin-privacy-note">
+            <span className="admin-privacy-head">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M10 2.5l6 2.5v4.5c0 3.7-2.5 6.8-6 8-3.5-1.2-6-4.3-6-8V5l6-2.5z" />
+              </svg>
+              <strong>Privacy protected:</strong>
+            </span>{" "}
+            Only a one-way keyed hash of each lowercased email is stored — never plain emails, child names, classes, or
+            phone numbers.
+          </p>
+        </section>
 
-      <div style={{ marginTop: 16 }}>
         <AllowlistUpload />
+
+        <div className="row-2">
+          <section className="box stack" aria-labelledby="add-one-h">
+            <div>
+              <h2 id="add-one-h">Add one email</h2>
+              <p className="hint">Add a parent who joined mid-year without replacing the whole list.</p>
+            </div>
+            <form action={addAllowlistEmailAction} className="form">
+              <div className="field">
+                <label htmlFor="add-email">Email</label>
+                <input id="add-email" name="email" type="email" required placeholder="parent@example.com" />
+              </div>
+              <div>
+                <button className="btn btn-secondary" type="submit">
+                  Add to the list
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="box stack" aria-labelledby="remove-one-h">
+            <div>
+              <h2 id="remove-one-h">Remove one email</h2>
+              <p className="hint">Remove a parent who has left the school. Their likes stop counting immediately.</p>
+            </div>
+            <form action={removeAllowlistEmailAction} className="form">
+              <div className="field">
+                <label htmlFor="remove-email">Email</label>
+                <input id="remove-email" name="email" type="email" required placeholder="parent@example.com" />
+              </div>
+              <div>
+                <button className="btn btn-danger-outline" type="submit">
+                  Remove from the list
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
       </div>
-
-      <section className="box" style={{ marginTop: 14 }}>
-        <h2>Add one email</h2>
-        <form action={addAllowlistEmailAction} className="form">
-          <div className="field">
-            <label htmlFor="add-email">Email</label>
-            <input id="add-email" name="email" type="email" required style={{ maxWidth: 320 }} />
-          </div>
-          <div>
-            <button className="btn btn-secondary" type="submit">
-              Add to the list
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <section className="box" style={{ marginTop: 14 }}>
-        <h2>Remove one email</h2>
-        <form action={removeAllowlistEmailAction} className="form">
-          <div className="field">
-            <label htmlFor="remove-email">Email</label>
-            <input id="remove-email" name="email" type="email" required style={{ maxWidth: 320 }} />
-          </div>
-          <div>
-            <button className="btn btn-danger" type="submit">
-              Remove from the list
-            </button>
-          </div>
-        </form>
-      </section>
     </AdminShell>
   );
 }

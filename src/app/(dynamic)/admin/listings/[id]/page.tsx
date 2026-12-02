@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { adminSaveListingAction } from "@/app/actions/admin";
@@ -8,14 +7,28 @@ import { listCategories } from "@/lib/admin/categories";
 import { getAdminListingForEdit } from "@/lib/admin/editor";
 import { isFreeListingsMode } from "@/lib/config";
 import { WWCC_CONDITION_TEXT } from "@/lib/copy";
-import { requireAdminPage } from "@/lib/page";
+import { adminPageMetadata, requireAdminPage } from "@/lib/page";
 import { TIER_PRICES_AUD } from "@/lib/payments/pay-url";
 
-export const metadata: Metadata = { title: "Edit listing (admin)" };
+export async function generateMetadata() {
+  return adminPageMetadata("Edit listing (admin)");
+}
 
-export default async function AdminEditListingPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const { db, now, viewer } = await requireAdminPage(`/admin/listings/${id}`);
+function safeAdminReturnTo(raw: string | string[] | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  if (!raw.startsWith("/admin") || raw.startsWith("//")) return null;
+  return raw;
+}
+
+export default async function AdminEditListingPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const [{ id }, query] = await Promise.all([params, searchParams]);
+  const { db, now, viewer, pendingCount } = await requireAdminPage(`/admin/listings/${id}`);
   if (!viewer.isAdmin) {
     return (
       <AdminShell current="/admin/listings" isAdmin={false} title="Edit listing">
@@ -28,24 +41,37 @@ export default async function AdminEditListingPage({ params }: { params: Promise
   const target = listing.pending ?? listing.live;
   if (!target) notFound();
   const hasPending = Boolean(listing.pending);
+  const returnTo = safeAdminReturnTo(query.returnTo);
+  const backHref = returnTo ?? (hasPending ? "/admin" : "/admin/listings");
+  const returnsToListings = backHref.startsWith("/admin/listings");
+  const backLabel = returnsToListings ? "← Back to listings" : "← Back to approvals";
 
   return (
     <AdminShell
-      current={hasPending ? "/admin" : "/admin/listings"}
+      current={returnsToListings ? "/admin/listings" : "/admin"}
       isAdmin
       title={`Edit: ${target.name}`}
-    >
-      <p>
-        <Link href={hasPending ? "/admin" : "/admin/listings"}>
-          ← Back to {hasPending ? "approvals" : "listings"}
+      pendingCount={pendingCount}
+      headerActions={
+        <Link className="btn btn-secondary btn-small" href={backHref}>
+          {backLabel}
         </Link>
-      </p>
-      <p className="lede">
-        Owner: <strong>{listing.businessEmail}</strong> ·{" "}
-        {hasPending
-          ? "Editing the waiting submission. Save changes keeps it pending; Save & approve publishes it."
-          : "Editing the live listing directly. Saving publishes immediately."}
-      </p>
+      }
+    >
+      <div className={`admin-context-banner ${hasPending ? "is-pending" : "is-live"}`}>
+        <div className="badges">
+          <span className={`badge ${hasPending ? "badge-paid" : "badge-live"}`}>
+            {hasPending ? "Waiting submission" : "Live listing"}
+          </span>
+          <span className="small muted">Owner: {listing.businessEmail}</span>
+        </div>
+        <p className="hint" style={{ marginTop: 6 }}>
+          {hasPending
+            ? "Save changes keeps this submission waiting in Approvals; Save & approve publishes it immediately."
+            : "Editing the live listing directly. Saving publishes your changes immediately."}
+        </p>
+      </div>
+
       <ListingEditor
         listingId={listing.listingId}
         categories={categories}

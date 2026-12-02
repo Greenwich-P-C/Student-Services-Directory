@@ -7,9 +7,11 @@ import { revalidatePublicDirectory } from "@/lib/cache";
 import {
   addAllowlistEmail,
   ALLOWLIST_CSV_MAX_BYTES,
+  computeAllowlistFingerprint,
   parseAllowlistCsv,
   removeAllowlistEmail,
   replaceAllowlist,
+  requirePreviewFingerprint,
 } from "@/lib/admin/allowlist";
 import { approveRevision, rejectRevision, setListingFeatured } from "@/lib/admin/approvals";
 import { createCategory, deleteCategory, renameCategory } from "@/lib/admin/categories";
@@ -25,6 +27,7 @@ import { removePcEvent, saveCalendarTerm, savePcEvent, setCalendarPupilFree, set
 import { requestNow, testHooksEnabled } from "@/lib/clock";
 import { isFreeListingsMode } from "@/lib/config";
 import { notifyBusinessOfDecision } from "@/lib/email/notifications";
+import { hashEmail } from "@/lib/email-hash";
 import { AppError, isAppError } from "@/lib/errors";
 import { formValues, listingFormToInput } from "@/lib/listings/form";
 import { formString, requireAdminAction } from "@/lib/page";
@@ -346,39 +349,74 @@ export async function removeAdminAction(form: FormData) {
 
 export interface AllowlistPreview {
   error?: string;
+  previewId?: number;
+  inputVersion?: number;
   preview?: {
     column: string;
     rowsRead: number;
     uniqueEmails: number;
     duplicatesCollapsed: number;
     invalidSkipped: number;
+    currentTotal: number;
+    willAdd: number;
+    willRemove: number;
+    unchanged: number;
+    baselineFingerprint: string;
     /** Lowercased emails only, carried to the confirm step. Nothing else from the file. */
     emails: string[];
   };
 }
 
 /** Step 1: read the uploaded CSV and show counts only. Nothing is stored yet. */
-export async function previewAllowlistAction(_prev: AllowlistPreview, form: FormData): Promise<AllowlistPreview> {
-  await requireAdminAction();
+export async function previewAllowlistAction(prev: AllowlistPreview, form: FormData): Promise<AllowlistPreview> {
+  const { db } = await requireAdminAction();
+  const previewId = (prev.previewId ?? 0) + 1;
+  const rawVersion = Number(formString(form, "inputVersion"));
+  const inputVersion = Number.isFinite(rawVersion) ? rawVersion : 0;
   const file = form.get("csv");
-  if (!(file instanceof File) || file.size === 0) return { error: "Choose the CSV export of the family form." };
-  if (file.size > ALLOWLIST_CSV_MAX_BYTES) return { error: "That CSV is too large." };
+  if (!(file instanceof File) || file.size === 0) {
+    return { previewId, inputVersion, error: "Choose the CSV export of the family form." };
+  }
+  if (file.size > ALLOWLIST_CSV_MAX_BYTES) return { previewId, inputVersion, error: "That CSV is too large." };
   try {
     const parsed = parseAllowlistCsv(await file.text(), formString(form, "emailColumn") || undefined);
+    const { rows: existingRows } = await db.query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
+    const existingHexes = existingRows.map((r) => r.email_hash.toString("hex"));
+    const existingSet = new Set(existingHexes);
+    const baselineFingerprint = computeAllowlistFingerprint(existingHexes);
+    const incomingSet = new Set(parsed.emails.map((e) => hashEmail(e).toString("hex")));
+    let unchanged = 0;
+    let willAdd = 0;
+    for (const h of incomingSet) {
+      if (existingSet.has(h)) unchanged++;
+      else willAdd++;
+    }
+    const willRemove = existingSet.size - unchanged;
     return {
+      previewId,
+      inputVersion,
       preview: {
         column: parsed.column,
         rowsRead: parsed.rowsRead,
         uniqueEmails: parsed.emails.length,
         duplicatesCollapsed: parsed.duplicatesCollapsed,
         invalidSkipped: parsed.invalidSkipped,
+        currentTotal: existingSet.size,
+        willAdd,
+        willRemove,
+        unchanged,
+        baselineFingerprint,
         emails: parsed.emails,
       },
     };
   } catch (error) {
     if (isAppError(error)) {
       const headers = (error.details as { headers?: string[] } | undefined)?.headers;
-      return { error: headers?.length ? `${error.message} Columns found: ${headers.join(", ")}.` : error.message };
+      return {
+        previewId,
+        inputVersion,
+        error: headers?.length ? `${error.message} Columns found: ${headers.join(", ")}.` : error.message,
+      };
     }
     throw error;
   }
@@ -395,7 +433,8 @@ export async function importAllowlistAction(form: FormData) {
   }
   const list = Array.isArray(emails) ? emails.filter((e): e is string => typeof e === "string") : [];
   await attempt("/admin/allowlist", "Replaced the parent list.", async () => {
-    const r = await replaceAllowlist(db, list);
+    const baselineFingerprint = requirePreviewFingerprint(formString(form, "baselineFingerprint"));
+    const r = await replaceAllowlist(db, list, baselineFingerprint);
     return `Replaced the parent list: ${r.total} parents (${r.added} added, ${r.removed} removed).`;
   });
 }
