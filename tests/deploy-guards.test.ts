@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -314,6 +314,17 @@ describe("promotion gates", () => {
     expect(parseProtection({})).toBe(false);
     expect(parseProtection(null)).toBe(false);
     expect(parseProtection({ ssoProtection: {} })).toBe(false);
+    // A mode that protects previews only leaves a production deployment's generated URL public.
+    expect(parseProtection({ ssoProtection: { deploymentType: "preview" } })).toBe(false);
+    expect(parseProtection({ ssoProtection: { deploymentType: "all" } })).toBe(true);
+    expect(parseProtection({ ssoProtection: { deploymentType: "none" } })).toBe(false);
+  });
+
+  it("compares the whole ledger, so a migration that deletes an earlier row is caught", () => {
+    const expected = ["0001_a.sql", "0002_b.sql", "0003_c.sql"];
+    expect(unappliedMigrations(expected, ["0002_b.sql", "0003_c.sql"])).toEqual(["0001_a.sql"]);
+    expect(unappliedMigrations(expected, [])).toEqual(expected);
+    expect(unappliedMigrations([], [])).toEqual([]);
   });
 
   it("requires the staged deployment to be a production build of the configured project", () => {
@@ -371,6 +382,61 @@ describe("Vercel responses and production checks", () => {
   });
 });
 
+describe("commands, run as the workflow runs them", () => {
+  // No network: each case must finish, or refuse, before any call. A call would
+  // fail on the unreachable proxy below and change the outcome.
+  const dir = mkdtempSync(path.join(tmpdir(), "deploy-cmd-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function runCommand(command: string, state: object, env: Record<string, string> = {}) {
+    const stateFile = path.join(dir, `${command}-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(stateFile, JSON.stringify(state));
+    const result = spawnSync("node", [path.resolve("scripts/deploy/deploy.ts"), command], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "",
+        DEPLOY_STATE: stateFile,
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        ...env,
+      } as unknown as NodeJS.ProcessEnv,
+    });
+    return { status: result.status, out: `${result.stdout}${result.stderr}`, state: JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown> };
+  }
+
+  it("promote refuses before any Vercel call when the ledger lacks a migration the ref carries", () => {
+    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql", "0002_b.sql"], migrationsAfter: ["0002_b.sql"] });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("Not promoting");
+    expect(r.out).toContain("0001_a.sql");
+    expect(r.out).not.toContain("VERCEL_TOKEN");
+  });
+
+  it("promote refuses when the applied set was never read", () => {
+    const r = runCommand("promote", { stagedId: "dpl_2", refMigrationNames: ["0001_a.sql"] });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("Not promoting");
+  });
+
+  it("alias-now makes no call and leaves the state alone when guard 4 recorded no baseline", () => {
+    const env = { JOB_STATUS: "failure", VERCEL_TOKEN: "t", VERCEL_ORG_ID: "team_x" };
+    const r = runCommand("alias-now", { guards: { "1 on main": "pass" }, domain: "example.org" }, env);
+    expect(r.status).toBe(0);
+    expect(r.state).not.toHaveProperty("aliasNow");
+  });
+
+  it("report holds no credentials, makes no call, and renders the recorded alias", () => {
+    const r = runCommand("report", { servingBefore: { id: "dpl_old", gitSha: null }, aliasNow: "dpl_old" }, { JOB_STATUS: "failure", GITHUB_REPOSITORY: "o/r" });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("Production domain is unchanged");
+  });
+
+  it("resolve refuses a production dispatch from a branch other than main", () => {
+    const r = runCommand("resolve", {}, { TARGET_ENV: "production", GITHUB_REF: "refs/heads/other", GITHUB_SHA: SHA });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("only be dispatched from main");
+  });
+});
+
 describe("report", () => {
   it("states that the alias is unchanged after a failure before promote", () => {
     const text = renderReport(
@@ -410,6 +476,7 @@ describe("ref input and git guards", () => {
     let dir: string;
     let onMain: string;
     let unmerged: string;
+    let linked: string;
     const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
 
     beforeAll(() => {
@@ -430,11 +497,15 @@ describe("ref input and git guards", () => {
       writeFileSync(path.join(dir, "db/migrations/0003_c.sql"), "SELECT 3;\n");
       // A non-ASCII name, which git quotes in ls-tree output unless told not to.
       writeFileSync(path.join(dir, "db/migrations/0004_rénames.sql"), "-- contract\nSELECT 4;\n");
-      // A symlink is not a regular file, so the runner's readFile cannot treat it as a migration.
-      symlinkSync("0003_c.sql", path.join(dir, "db/migrations/0005_link.sql"));
       git("add", ".");
       git("commit", "-q", "-m", "two");
       unmerged = git("rev-parse", "HEAD");
+      // A symlink named like a migration: the runner would read it, so the guard must refuse the ref.
+      symlinkSync("0004_rénames.sql", path.join(dir, "db/migrations/0005_link.sql"));
+      git("add", ".");
+      git("commit", "-q", "-m", "three");
+      linked = git("rev-parse", "HEAD");
+      git("reset", "-q", "--hard", unmerged);
       git("update-ref", "refs/remotes/origin/feature", unmerged);
       git("tag", "v1", onMain);
       // Tags that shadow the remote-tracking branches under a short-name lookup.
@@ -474,9 +545,16 @@ describe("ref input and git guards", () => {
 
     it("resolves a branch name to the remote-tracking branch, not a tag of the same name", () => {
       expect(resolveSha("main", unmerged, dir)).toBe(onMain);
+      expect(resolveSha("origin/main", unmerged, dir)).toBe(onMain);
+      expect(resolveSha("refs/tags/origin/main", onMain, dir)).toBe(unmerged);
     });
 
-    it("reads migration files at a commit, including non-ASCII names and excluding symlinks", () => {
+    it("refuses a ref where a migration-named entry is not a regular file", () => {
+      expect(() => migrationNamesAt(linked, dir)).toThrow("not a regular file");
+      expect(() => readMigrationsAt(linked, dir)).toThrow("0005_link.sql");
+    });
+
+    it("reads migration files at a commit, including non-ASCII names", () => {
       expect(migrationNamesAt(onMain, dir)).toEqual(["0001_a.sql", "0002_drop.sql"]);
       expect(migrationNamesAt(unmerged, dir)).toEqual(["0001_a.sql", "0002_drop.sql", "0003_c.sql", "0004_rénames.sql"]);
       expect(readMigrationsAt(onMain, dir)["0002_drop.sql"]).toContain("-- contract");

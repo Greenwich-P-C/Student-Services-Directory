@@ -159,7 +159,7 @@ Set these in the Vercel project's environment settings.
    | 1. On `main` | The SHA is not reachable from `origin/main`. |
    | 2. CI green | The newest `ci.yml` push run on `main` for that exact SHA, at its latest attempt, is not completed and successful. A pending run fails with "CI still running", and no run fails with "no CI result". A green PR run never counts. |
    | 3. Rebuildable | The ref's `package.json` lacks `db:apply-artwork` or `db:migrate`. Use Instant Rollback for that revision. |
-   | 4. Schema | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. |
+   | 4. Schema and project | The ref is older than the production schema. Or a pending `-- contract` migration has another pending file beside it, or the serving deployment's migrations differ from the applied set. Or a migration-named entry is not a regular file (a symlink, say). Or the domain is not assigned to the configured Vercel project, or Deployment Protection does not cover generated URLs. |
 
    `allow_unmerged` skips guards 1 and 2, and the summary opens with a warning.
    Guards 3 and 4 always apply, and the override still runs the ref's
@@ -171,13 +171,17 @@ Set these in the Vercel project's environment settings.
    build stops the run before any migration writes. (Guard 4 and the build's
    artwork step only read the database.) It then checks that the deployment
    belongs to the configured project and targets production.
-5. It checks that Deployment Protection is on for the project, and that an
-   anonymous request to both `/` and `/api/listings?countOnly=1` on the staged
-   URL is refused. An error page from the app itself does not satisfy this.
+5. It checks that an anonymous request to both `/` and
+   `/api/listings?countOnly=1` on the staged URL is refused. Before the build,
+   guard 4 has already checked that the domain belongs to the configured
+   project and that the project's Deployment Protection mode covers generated
+   URLs. The probe confirms the effect, but an app that answers 401 or 403
+   itself would also pass it, so the project setting is the real control.
 6. It runs `npm ci` and `npm run db:migrate` at the resolved SHA, then records
    the applied migrations before and after. A migration failure stops the run
    and the domain stays on the old deployment. The workflow refuses to promote
-   unless every migration the ref expected shows as applied.
+   unless every migration file the ref carries shows as applied, so a
+   migration that deletes an earlier ledger row also stops the run.
 7. It promotes the build and verifies, in this order: the production alias
    resolves to the promoted deployment ID, the deployment's `gitSha` equals the
    resolved SHA, and `/api/listings?countOnly=1` answers 200 with a numeric

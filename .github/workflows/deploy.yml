@@ -41,7 +41,10 @@ jobs:
   deploy:
     name: Build, migrate, promote
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Every step has its own limit, and their worst-case total (about 120
+    # minutes) is under this one, so a hung step times out on its own and the
+    # always() readbacks after it still run.
+    timeout-minutes: 150
     # Deployment branches for `production` are limited to main, so only the
     # workflow file on main can read its secrets.
     environment: ${{ inputs.environment }}
@@ -54,17 +57,20 @@ jobs:
     steps:
       - name: Check out the workflow's own commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        timeout-minutes: 5
         with:
           path: trusted
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        timeout-minutes: 5
         with:
           node-version-file: trusted/.nvmrc
           package-manager-cache: false
 
       - name: Resolve the ref to one SHA
+        timeout-minutes: 5
         working-directory: trusted
         env:
           REF_INPUT: ${{ inputs.ref }}
@@ -74,21 +80,25 @@ jobs:
         id: resolve
 
       - name: "Guard 1: the SHA is on main"
+        timeout-minutes: 5
         working-directory: trusted
         run: node "$DEPLOY_CLI" guard-main
 
       - name: "Guard 2: CI is green on that exact commit"
+        timeout-minutes: 5
         working-directory: trusted
         env:
           GH_TOKEN: ${{ github.token }}
         run: node "$DEPLOY_CLI" guard-ci
 
       - name: "Guard 3: the ref can be rebuilt"
+        timeout-minutes: 5
         working-directory: trusted
         run: node "$DEPLOY_CLI" guard-rebuild
 
       - name: "Guard 4: the schema is compatible with the ref"
         id: schema
+        timeout-minutes: 5
         working-directory: trusted
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -99,11 +109,13 @@ jobs:
         run: node "$DEPLOY_CLI" guard-schema
 
       - name: Install the pinned Vercel CLI
+        timeout-minutes: 10
         working-directory: trusted/scripts/deploy/vercel-cli
         run: npm ci --no-audit --no-fund
 
       - name: Check out the ref to deploy
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        timeout-minutes: 5
         with:
           ref: ${{ steps.resolve.outputs.sha }}
           path: app
@@ -111,7 +123,6 @@ jobs:
           persist-credentials: false
 
       - name: Build on Vercel without moving the domain
-        # Step limits leave time for the always() readbacks inside the job limit.
         timeout-minutes: 20
         working-directory: app
         env:
@@ -130,6 +141,7 @@ jobs:
         run: node "$DEPLOY_CLI" check-staged
 
       - name: Install dependencies for the migration
+        timeout-minutes: 10
         working-directory: app
         run: npm ci --no-audit --no-fund
 
@@ -145,6 +157,7 @@ jobs:
         # Runs after a failed or cancelled migrate too, so the summary shows
         # which files committed.
         if: ${{ always() && steps.schema.outcome == 'success' }}
+        timeout-minutes: 3
         working-directory: trusted
         env:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
@@ -168,12 +181,22 @@ jobs:
           PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
         run: node "$DEPLOY_CLI" verify
 
-      - name: Job summary
-        if: ${{ always() }}
+      - name: Read where the production alias points
+        # Only once guard 4 has run. An earlier guard rejection makes no Vercel call.
+        if: ${{ always() && steps.schema.outcome != 'skipped' }}
+        timeout-minutes: 3
         working-directory: trusted
         env:
           JOB_STATUS: ${{ job.status }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
+        run: node "$DEPLOY_CLI" alias-now
+
+      - name: Job summary
+        if: ${{ always() }}
+        timeout-minutes: 3
+        working-directory: trusted
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: node "$DEPLOY_CLI" report

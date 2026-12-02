@@ -230,7 +230,11 @@ export type Deployment = {
 /** Whether the Vercel project turns on Deployment Protection (Standard Protection). */
 export function parseProtection(project: unknown): boolean {
   const sso = ((project ?? {}) as Record<string, unknown>).ssoProtection;
-  return typeof sso === "object" && sso !== null && typeof (sso as Record<string, unknown>).deploymentType === "string";
+  if (typeof sso !== "object" || sso === null) return false;
+  // Modes that cover a production deployment's generated URL. `preview` does not.
+  const covering = ["all", "all_except_custom_domains", "prod_deployment_urls_and_all_previews"];
+  const mode = (sso as Record<string, unknown>).deploymentType;
+  return typeof mode === "string" && covering.includes(mode);
 }
 
 /** The staged deployment is a production build of the project we mean to promote. */
@@ -334,7 +338,8 @@ export function resolveSha(refInput: string, defaultSha: string, cwd: string): s
     return defaultSha;
   }
   // Fully qualified, so a tag or branch named like a remote cannot shadow it.
-  for (const candidate of [`refs/remotes/origin/${ref}`, `refs/tags/${ref}`, ref]) {
+  // A spelling that already names a remote-tracking branch (`origin/main`) wins over a tag of that name.
+  for (const candidate of [`refs/remotes/${ref}`, `refs/remotes/origin/${ref}`, `refs/tags/${ref}`, ref]) {
     const sha = tryRevParse(candidate, cwd);
     if (sha) return sha;
   }
@@ -369,8 +374,14 @@ export function migrationNamesAt(sha: string, cwd: string): string[] {
     const tab = entry.indexOf("\t");
     if (tab < 0) continue;
     const [mode, type] = entry.slice(0, tab).split(" ");
-    if (type !== "blob" || (mode !== "100644" && mode !== "100755")) continue;
-    names.push(path.posix.basename(entry.slice(tab + 1)));
+    const name = path.posix.basename(entry.slice(tab + 1));
+    if (!MIGRATION_FILE_RE.test(name)) continue;
+    // The runner reads any matching name, following symlinks, so a matching
+    // entry that is not a regular file could hide SQL from this guard.
+    if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+      throw new Error(`${MIGRATIONS_PATH}/${name} is not a regular file (mode ${mode}). Refusing to deploy a ref the guards cannot read in full.`);
+    }
+    names.push(name);
   }
   return migrationFiles(names);
 }
@@ -445,11 +456,25 @@ async function vercelGet(pathname: string, cfg: VercelConfig): Promise<unknown> 
   return res.json();
 }
 
-/** Migrations the ref expected to apply that the post-run readback does not list. */
-export function unappliedMigrations(pending: string[] | undefined, after: string[] | undefined): string[] {
-  if (pending === undefined || after === undefined) return ["(the applied set was not read)"];
+/**
+ * Every migration the ref carries (applied before or pending) must be in the
+ * post-run readback. Comparing the whole set also catches a migration that
+ * deletes an earlier ledger row.
+ */
+export function unappliedMigrations(expected: string[] | undefined, after: string[] | undefined): string[] {
+  if (expected === undefined || after === undefined) return ["(the applied set was not read)"];
   const applied = new Set(after);
-  return pending.filter((n) => !applied.has(n));
+  return expected.filter((n) => !applied.has(n));
+}
+
+/** A Vercel API GET that answers null for 404. */
+async function vercelGetOrNull(pathname: string, cfg: VercelConfig): Promise<unknown | null> {
+  const res = await fetch(`https://api.vercel.com${pathname}${teamQuery(cfg.orgId)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Vercel API answered ${res.status} for ${pathname.split("?")[0]}.`);
+  return res.json();
 }
 
 /** A deployment by id or hostname, or null when Vercel has none (404). */
@@ -503,7 +528,9 @@ export type State = {
   servingBefore?: { id: string | null; gitSha: string | null };
   migrationsBefore?: string[];
   pending?: string[];
+  refMigrationNames?: string[];
   migrationsAfter?: string[];
+  aliasNow?: string | null;
   stagedId?: string;
   stagedUrl?: string;
   stagedAnonymous?: string;
@@ -680,6 +707,17 @@ const commands: Record<string, Command> = {
     if (serving && serving.projectId !== projectId) {
       throw new Error(`${state.domain} is served by project ${serving.projectId ?? "unknown"}, not the configured project. Check PRODUCTION_DOMAIN and VERCEL_PROJECT_ID.`);
     }
+    // Positive binding, even when nothing serves the domain yet: a mistyped
+    // domain must not get as far as a build, a migration and a promote.
+    const assigned = await vercelGetOrNull(`/v9/projects/${encodeURIComponent(projectId)}/domains/${encodeURIComponent(state.domain ?? "")}`, cfg);
+    if (assigned === null) {
+      throw new Error(`${state.domain} is not a domain of the configured Vercel project. Check PRODUCTION_DOMAIN and VERCEL_PROJECT_ID.`);
+    }
+    // Protection must cover generated URLs before anything is staged, so a
+    // staged build never sits public while a later check fails.
+    if (!parseProtection(await vercelGet(`/v9/projects/${encodeURIComponent(projectId)}`, cfg))) {
+      throw new Error("Deployment Protection does not cover generated deployment URLs on the Vercel project. Turn on Standard Protection before deploying.");
+    }
 
     let servingMigrations: string[] | null = null;
     if (serving?.gitSha && SHA_RE.test(serving.gitSha)) {
@@ -690,8 +728,9 @@ const commands: Record<string, Command> = {
         console.log(`Could not read migrations at the serving commit: ${(error as Error).message}`);
       }
     }
-    const verdict = evaluateSchema({ applied, refMigrations: readMigrationsAt(sha, dir), serving: servingMigrations });
-    saveState({ pending: verdict.pending });
+    const refMigrations = readMigrationsAt(sha, dir);
+    const verdict = evaluateSchema({ applied, refMigrations, serving: servingMigrations });
+    saveState({ pending: verdict.pending, refMigrationNames: migrationFiles(Object.keys(refMigrations)) });
     if (!verdict.ok) throw new Error(verdict.message);
     recordGuard("4 schema", "pass");
     console.log(verdict.message);
@@ -757,9 +796,9 @@ const commands: Record<string, Command> = {
     const id = state.stagedId;
     if (!id) throw new Error("No staged deployment to promote.");
     // A migrate script that exits 0 without applying everything must not be promoted.
-    const missing = unappliedMigrations(state.pending, state.migrationsAfter);
+    const missing = unappliedMigrations(state.refMigrationNames, state.migrationsAfter);
     if (missing.length) {
-      throw new Error(`Not promoting: migrations the ref expected are not recorded as applied: ${list(missing)}.`);
+      throw new Error(`Not promoting: migrations the ref carries are not all recorded as applied: ${list(missing)}.`);
     }
     vercelConfig(true);
     vercelCli(["promote", id, "--yes"], cwd());
@@ -804,20 +843,25 @@ const commands: Record<string, Command> = {
     if (failed.length) throw new Error(`Verification failed: ${failed.map((c) => c.name).join("; ")}.`);
   },
 
-  /** Final job summary. Never fails the job. */
+  /**
+   * After a failure, reads where the production alias points now. Runs in its
+   * own step that only receives credentials once guard 4 has run, and makes no
+   * call unless guard 4 recorded a baseline. Never fails the job.
+   */
+  async "alias-now"() {
+    const state = loadState();
+    if (!shouldReadAlias(state, process.env.JOB_STATUS ?? "unknown")) return;
+    try {
+      saveState({ aliasNow: (await getDeployment(state.domain ?? domain(), vercelConfig(false)))?.id ?? null });
+    } catch {
+      // The report says the alias could not be read.
+    }
+  },
+
+  /** Final job summary. Holds no credentials and makes no network call. Never fails the job. */
   async report() {
     const state = loadState();
-    let aliasNow: string | null | undefined;
-    // No Vercel call unless guard 4 already read the baseline: an early guard
-    // rejection must make no Vercel or database call at all.
-    if (shouldReadAlias(state, process.env.JOB_STATUS ?? "unknown") && process.env.VERCEL_TOKEN && process.env.VERCEL_ORG_ID) {
-      try {
-        aliasNow = (await getDeployment(state.domain ?? domain(), vercelConfig(false)))?.id ?? null;
-      } catch {
-        aliasNow = undefined;
-      }
-    }
-    summary(renderReport(state, process.env.JOB_STATUS ?? "unknown", process.env.GITHUB_REPOSITORY ?? "", aliasNow));
+    summary(renderReport(state, process.env.JOB_STATUS ?? "unknown", process.env.GITHUB_REPOSITORY ?? "", state.aliasNow));
   },
 };
 
@@ -833,7 +877,7 @@ async function main(): Promise<void> {
   } catch (error) {
     const message = (error as Error).message;
     console.log(`::error title=deploy ${name}::${message.replaceAll("\n", " ")}`);
-    if (name !== "report") saveState({ failure: `${name}: ${message}` });
+    if (name !== "report" && name !== "alias-now") saveState({ failure: `${name}: ${message}` });
     process.exit(1);
   }
 }
