@@ -119,15 +119,18 @@ Two checks look for security problems in pull requests. Neither replaces
 review, and neither is a Semgrep-equivalent rule set.
 
 - **zizmor** audits the files in `.github/workflows`. The `zizmor` job in
-  `ci.yml` fails the check on any high-severity finding, such as an action that
-  is not pinned to a commit SHA. It reports nothing below high severity. The
+  `ci.yml` fails the check on any high-severity finding that zizmor's default
+  persona reports, such as an action that is not pinned to a commit SHA. It
+  reports nothing below high severity. The stricter `auditor` persona also
+  flags the unpinned Postgres service images, and the job does not run it. The
   repository's Actions policy allows only actions created by GitHub or owned by
   Greenwich-P-C, so the job installs zizmor from PyPI instead of using its
   action. `.github/zizmor-requirements.txt` pins the version and file hashes.
 - **CodeQL** default setup is meant to scan `javascript-typescript` and
-  `actions`. It is a repository setting, not a file in this repository. A
-  ruleset `code_scanning` rule blocks a merge on its high and critical alerts.
-  That rule has two limits:
+  `actions`. It is a repository setting, not a file in this repository. CodeQL
+  blocks a merge on its high and critical alerts only when the repository
+  ruleset for `main` has a `code_scanning` rule. Check the ruleset to see
+  whether that rule is on. The rule has two limits:
   - It does not apply to Dependabot PRs.
   - It blocks only alerts whose lines all fall inside the PR's changes. An
     alert the PR causes in code it did not change does not block the merge.
