@@ -1123,7 +1123,9 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
   }
   .cards.cards-single .card-split > .listing-poster-mobile-only { display: none; }
   .cards.cards-single .card-split picture { position: absolute; inset: 0; }
-  .cards.cards-single .card-split .listing-banner { height: 100%; aspect-ratio: auto; max-height: none; object-fit: cover; }
+  .cards.cards-single .card-split .listing-banner { height: 100%; aspect-ratio: auto; max-height: none; object-fit: contain; }
+  .cards.cards-single .card-split picture:has(> source) .listing-banner,
+  .cards.cards-single .card-split .banner-wrap-tile-only .listing-banner { object-fit: cover; }
   .cards.cards-single .card-split .listing-banner[data-artwork="friday-kids"] { object-fit: contain; }
   .cards.cards-single .card-split .listing-banner[data-artwork="scouts"] { object-position: 25% center; }
 }
