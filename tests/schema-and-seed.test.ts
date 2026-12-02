@@ -77,12 +77,15 @@ describe("schema", () => {
       "whatsapp_sign_ins",
     ]);
     expect(hashed.every((r) => r.data_type === "bytea")).toBe(true);
-    // admins.phone_set_at is a timestamp, not a number.
+    // admins.phone_set_at and auth_sessions.phone_proved_at are timestamps, not numbers.
     expect(all.filter((c) => /child|class|phone/.test(c) && !c.endsWith(".phone_hash")).sort()).toEqual([
       "admins.phone_set_at",
+      "auth_sessions.phone_proved_at",
       "listing_revisions.contact_phone",
     ]);
-    expect(rows.find((r) => r.column_name === "phone_set_at")?.data_type).toBe("timestamp with time zone");
+    for (const column of ["phone_set_at", "phone_proved_at"]) {
+      expect(rows.find((r) => r.column_name === column)?.data_type).toBe("timestamp with time zone");
+    }
   });
 
   it("enforces lowercase emails in the database too", async () => {

@@ -292,9 +292,11 @@ sign-in table stores a keyed hash of the address, never the address itself.
 Admins sign in the same way. The Admins page holds a WhatsApp number for each
 admin, stored only as a keyed hash. A sign-in from that number opens the admin
 console as that admin, and admin writes record the admin's email as before.
-Only a session started after the number was set (`admins.phone_set_at`) gets
-admin rights, so an older parent session for the number, or one from before the
-number was changed or cleared, stays ordinary. The main sign-in page shows only
+Only a session whose code was issued after the number was set gets admin rights
+(`auth_sessions.phone_proved_at` against `admins.phone_set_at`). An older parent
+session for the number, a code sent earlier but collected later, or a session
+from before the number was changed or cleared, stays ordinary: that admin signs
+out and in again. The main sign-in page shows only
 WhatsApp. Providers, and admins who can't use WhatsApp, sign in by email at
 `/sign-in/email`.
 

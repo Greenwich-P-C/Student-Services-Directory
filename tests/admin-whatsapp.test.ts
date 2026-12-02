@@ -5,7 +5,10 @@ import { GET as ownListingsRoute } from "@/app/api/business/listings/route";
 import { POST as mediaUploadRoute } from "@/app/api/media/upload/route";
 import { addAdmin, adminCaller, clearAdminPhone, listAdmins, removeAdmin, setAdminPhone } from "@/lib/admin/admins";
 import { addAllowlistPhone } from "@/lib/admin/allowlist";
+import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { createPhoneSession } from "@/lib/auth/tokens";
 import { getViewer, isAdminViewer } from "@/lib/auth/viewer";
+import { collectWhatsAppSignIn, recordWhatsAppMessage, startWhatsAppSignIn } from "@/lib/auth/whatsapp";
 import { createListing } from "@/lib/listings/editor";
 import { hashPhone } from "@/lib/phone";
 import { FICTIONAL_MOBILES } from "@/lib/seed";
@@ -212,6 +215,35 @@ describe("an admin signed in with WhatsApp", () => {
     const res = await removeAdminRoute(request("DELETE", "/api/admin/admins", { cookie, body: { email: SECOND } }));
     expect(res.status).toBe(200);
     expect((await listAdmins(db.pool)).map((a) => a.email)).toEqual([ADMIN]);
+  });
+
+  it("counts when the code was issued, not when the browser collected it", async () => {
+    await makeAdmin(db.pool);
+    // The code is issued and sent before the number becomes an admin's...
+    const before = await startWhatsAppSignIn(db.pool, "203.0.113.9", NOW);
+    const phoneDigits = ADMIN_PHONE!.slice(1);
+    expect(await recordWhatsAppMessage(db.pool, { from: phoneDigits, text: before.code, sentAt: NOW }, NOW)).toBe("matched");
+    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE, at(1));
+    // ...and collected afterwards, e.g. by a tablet that was offline.
+    const late = await collectWhatsAppSignIn(db.pool, before.cookie, at(2));
+    if (late.status !== "signed-in") throw new Error("expected a session");
+    const lateCookie = `${SESSION_COOKIE}=${late.sessionSecret}`;
+    expect(await viewerFor(lateCookie)).toMatchObject({ isAdmin: false, adminEmail: null });
+
+    // A code issued after the number was set gives admin rights.
+    const after = await startWhatsAppSignIn(db.pool, "203.0.113.9", at(3));
+    await recordWhatsAppMessage(db.pool, { from: phoneDigits, text: after.code, sentAt: at(3) }, at(3));
+    const fresh = await collectWhatsAppSignIn(db.pool, after.cookie, at(4));
+    if (fresh.status !== "signed-in") throw new Error("expected a session");
+    expect((await viewerFor(`${SESSION_COOKIE}=${fresh.sessionSecret}`))?.adminEmail).toBe(ADMIN);
+  });
+
+  it("never treats a phone session without a proof time as an admin's", async () => {
+    await makeAdmin(db.pool);
+    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE, NOW);
+    // As the previous build creates them: no phone_proved_at.
+    const { secret } = await createPhoneSession(db.pool, hashPhone(ADMIN_PHONE!), at(1));
+    expect(await viewerFor(`${SESSION_COOKIE}=${secret}`)).toMatchObject({ isAdmin: false, phoneProvedAt: null });
   });
 
   it("gives a parent's WhatsApp sign-in no admin rights", async () => {

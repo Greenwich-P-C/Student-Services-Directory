@@ -262,32 +262,37 @@ export async function createSession(
 }
 
 /**
- * A parent's WhatsApp session. Its cookie is the bare secret: the database
- * row holds the phone's keyed hash, and nothing about the number needs to
- * travel with the person, since parents only like listings.
+ * A WhatsApp session. Its cookie is the bare secret: the database row holds
+ * the phone's keyed hash, so nothing about the number travels with the
+ * person. `provedAt` is when the code the number sent was issued; admin
+ * rights need a code issued after the admin's number was set. Without it the
+ * session can only like listings.
  */
 export async function createPhoneSession(
   db: Queryable,
   phoneHash: Buffer,
   now: Date = new Date(),
+  provedAt: Date | null = null,
 ): Promise<CreatedSession> {
   const secret = newSecret();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
   await db.query(
-    "INSERT INTO auth_sessions (token_hash, phone_hash, created_at, expires_at) VALUES ($1, $2, $3, $4)",
-    [hashSecret(secret), phoneHash, now, expiresAt],
+    `INSERT INTO auth_sessions (token_hash, phone_hash, created_at, expires_at, phone_proved_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [hashSecret(secret), phoneHash, now, expiresAt, provedAt],
   );
   return { secret, expiresAt };
 }
 
 /**
  * Who a session cookie belongs to: an email (business or admin) or a phone
- * (parent or admin). A phone session carries when it started, because admin
- * rights need a session that began after the admin's number was set.
+ * (parent or admin). A phone session carries when its WhatsApp code was
+ * issued, because admin rights need a code issued after the admin's number
+ * was set. Null for sessions made without one.
  */
 export type SessionIdentity =
   | { kind: "email"; email: string }
-  | { kind: "phone"; phoneHash: Buffer; createdAt: Date };
+  | { kind: "phone"; phoneHash: Buffer; provedAt: Date | null };
 
 export async function sessionIdentity(
   db: Queryable,
@@ -295,12 +300,12 @@ export async function sessionIdentity(
   now: Date = new Date(),
 ): Promise<SessionIdentity | null> {
   if (typeof bearer === "string" && SECRET_PATTERN.test(bearer)) {
-    const { rows } = await db.query<{ phone_hash: Buffer | null; created_at: Date }>(
-      "SELECT phone_hash, created_at FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
+    const { rows } = await db.query<{ phone_hash: Buffer | null; phone_proved_at: Date | null }>(
+      "SELECT phone_hash, phone_proved_at FROM auth_sessions WHERE token_hash = $1 AND expires_at > $2",
       [hashSecret(bearer), now],
     );
     const row = rows[0];
-    return row?.phone_hash ? { kind: "phone", phoneHash: row.phone_hash, createdAt: row.created_at } : null;
+    return row?.phone_hash ? { kind: "phone", phoneHash: row.phone_hash, provedAt: row.phone_proved_at } : null;
   }
   const email = await sessionEmail(db, bearer, now);
   return email ? { kind: "email", email } : null;

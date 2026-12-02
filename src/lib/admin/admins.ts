@@ -124,7 +124,7 @@ export async function clearAdminPhone(db: Queryable, rawEmail: unknown): Promise
 export interface AdminCaller {
   email: string;
   /** Set for a WhatsApp sign-in: the number and when the session started. */
-  phone?: { hash: Buffer; sessionCreatedAt: Date } | null;
+  phone?: { hash: Buffer; phoneProvedAt: Date } | null;
 }
 
 /**
@@ -143,7 +143,7 @@ export async function removeAdmin(db: pg.Pool, by: AdminCaller, rawEmail: unknow
       `SELECT 1 FROM admins
         WHERE email = $1
           AND ($2::bytea IS NULL OR (phone_hash = $2::bytea AND phone_set_at <= $3::timestamptz))`,
-      [by.email, by.phone?.hash ?? null, by.phone?.sessionCreatedAt ?? null],
+      [by.email, by.phone?.hash ?? null, by.phone?.phoneProvedAt ?? null],
     );
     if (rows.length === 0) throw new AppError("forbidden", "Admins only.");
     const { rowCount } = await client.query("DELETE FROM admins WHERE email = $1", [email]);
@@ -155,13 +155,13 @@ export async function removeAdmin(db: pg.Pool, by: AdminCaller, rawEmail: unknow
 export function adminCaller(viewer: {
   adminEmail: string;
   phoneHash: Buffer | null;
-  sessionCreatedAt: Date | null;
+  phoneProvedAt: Date | null;
 }): AdminCaller {
   return {
     email: viewer.adminEmail,
     phone:
-      viewer.phoneHash && viewer.sessionCreatedAt
-        ? { hash: viewer.phoneHash, sessionCreatedAt: viewer.sessionCreatedAt }
+      viewer.phoneHash && viewer.phoneProvedAt
+        ? { hash: viewer.phoneHash, phoneProvedAt: viewer.phoneProvedAt }
         : null,
   };
 }

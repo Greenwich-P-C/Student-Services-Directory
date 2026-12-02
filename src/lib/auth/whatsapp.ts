@@ -228,14 +228,16 @@ export async function collectWhatsAppSignIn(
   if (!pending.matched) return { status: "pending" };
   const parts = splitPendingCookie(cookie)!;
   return withTransaction(db, async (client): Promise<CollectResult> => {
-    const { rows } = await client.query<{ phone_hash: Buffer }>(
+    const { rows } = await client.query<{ phone_hash: Buffer; created_at: Date }>(
       `DELETE FROM whatsapp_sign_ins
         WHERE browser_hash = $1 AND phone_hash IS NOT NULL AND expires_at > $2
-        RETURNING phone_hash`,
+        RETURNING phone_hash, created_at`,
       [hashSecret(parts.secret), now],
     );
     if (!rows[0]) return { status: "expired" };
-    const session = await createPhoneSession(client, rows[0].phone_hash, now);
+    // The session is proved as of when its code was issued, not when it was
+    // collected: admin rights need a code issued after the number was set.
+    const session = await createPhoneSession(client, rows[0].phone_hash, now, rows[0].created_at);
     return { status: "signed-in", sessionSecret: session.secret, expiresAt: session.expiresAt };
   });
 }

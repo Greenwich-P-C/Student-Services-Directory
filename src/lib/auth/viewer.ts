@@ -24,8 +24,12 @@ export interface Viewer {
   /** On the list of current parents, so may like. */
   isApprovedParent: boolean;
   businessId: string | null;
-  /** When a WhatsApp session started. Admin writes re-check it (see `removeAdmin`). Null for email. */
-  sessionCreatedAt: Date | null;
+  /**
+   * When the WhatsApp code behind this session was issued. Admin rights need
+   * a code issued after the admin's number was set, and admin-list writes
+   * re-check it (see `removeAdmin`). Null for email and for older sessions.
+   */
+  phoneProvedAt: Date | null;
 }
 
 /** A business or admin signed in by email. */
@@ -48,26 +52,27 @@ export async function viewerForEmail(db: Queryable, email: string): Promise<Emai
     adminEmail: row.is_admin ? email : null,
     isApprovedParent: false,
     businessId: row.business_id,
-    sessionCreatedAt: null,
+    phoneProvedAt: null,
   };
 }
 
 /**
  * A WhatsApp sign-in. It is an admin only if the number is on an admin row
- * and the session started after that number was set: a session that already
- * existed when the number was added, moved to another admin, or cleared and
- * set again, never gains admin rights. Without `sessionCreatedAt` it is never
- * an admin.
+ * and the code that proved the number was issued after that number was set.
+ * A session that already existed when the number was added, a code sent
+ * before then but collected later, and a session from before the number was
+ * moved, or cleared and set again, never gain admin rights. Without
+ * `phoneProvedAt` it is never an admin.
  */
 export async function viewerForPhoneHash(
   db: Queryable,
   phoneHash: Buffer,
-  sessionCreatedAt: Date | null = null,
+  phoneProvedAt: Date | null = null,
 ): Promise<Viewer> {
   const { rows } = await db.query<{ is_parent: boolean; admin_email: string | null }>(
     `SELECT EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1) AS is_parent,
             (SELECT email FROM admins WHERE phone_hash = $1 AND phone_set_at <= $2::timestamptz) AS admin_email`,
-    [phoneHash, sessionCreatedAt],
+    [phoneHash, phoneProvedAt],
   );
   const row = rows[0]!;
   return {
@@ -77,7 +82,7 @@ export async function viewerForPhoneHash(
     adminEmail: row.admin_email,
     isApprovedParent: row.is_parent,
     businessId: null,
-    sessionCreatedAt,
+    phoneProvedAt,
   };
 }
 
@@ -90,7 +95,7 @@ export async function getViewer(
   if (!identity) return null;
   return identity.kind === "email"
     ? viewerForEmail(db, identity.email)
-    : viewerForPhoneHash(db, identity.phoneHash, identity.createdAt);
+    : viewerForPhoneHash(db, identity.phoneHash, identity.provedAt);
 }
 
 export async function requireViewer(db: Queryable, headers: HeaderGetter, now?: Date): Promise<Viewer> {

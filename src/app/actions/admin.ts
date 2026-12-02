@@ -340,9 +340,11 @@ export async function deleteCategoryAction(form: FormData) {
 }
 
 export async function addAdminAction(form: FormData) {
-  const { db, viewer, now } = await requireAdminAction();
+  const { db, viewer, headers } = await requireAdminAction();
+  // Stamp the number as late as possible, right before it is written: only
+  // codes issued after this count for admin rights.
   await attempt("/admin/admins", "Admin added.", () =>
-    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone"), now),
+    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone"), requestNow(headers)),
   );
 }
 
@@ -354,9 +356,9 @@ export async function removeAdminAction(form: FormData) {
 }
 
 export async function setAdminPhoneAction(form: FormData) {
-  const { db, now } = await requireAdminAction();
+  const { db, headers } = await requireAdminAction();
   await attempt("/admin/admins", "WhatsApp number saved. It works for WhatsApp sign-ins from now on.", () =>
-    setAdminPhone(db, formString(form, "email"), formString(form, "phone"), now),
+    setAdminPhone(db, formString(form, "email"), formString(form, "phone"), requestNow(headers)),
   );
 }
 

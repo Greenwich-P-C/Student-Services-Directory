@@ -109,9 +109,17 @@ export async function cookieFor(db: pg.Pool, email: string, now: Date = new Date
   return `${SESSION_COOKIE}=${secret}`;
 }
 
-/** A Cookie header for a fresh WhatsApp parent session for `phone`. */
-export async function phoneCookieFor(db: pg.Pool, phone: string, now: Date = new Date()): Promise<string> {
-  const { secret } = await createPhoneSession(db, hashPhone(phone), now);
+/**
+ * A Cookie header for a fresh WhatsApp session for `phone`, as if its code was
+ * issued at `provedAt` (default: `now`) and collected at `now`.
+ */
+export async function phoneCookieFor(
+  db: pg.Pool,
+  phone: string,
+  now: Date = new Date(),
+  provedAt: Date = now,
+): Promise<string> {
+  const { secret } = await createPhoneSession(db, hashPhone(phone), now, provedAt);
   return `${SESSION_COOKIE}=${secret}`;
 }
 

@@ -22,7 +22,8 @@ export async function signInAs(context: BrowserContext, email: string): Promise<
 
 /** Sign in as a parent with WhatsApp number `phone` by creating a session row and setting its cookie. */
 export async function signInAsParent(context: BrowserContext, phone: string): Promise<void> {
-  const { secret } = await createPhoneSession(db(), hashPhone(phone));
+  const now = new Date();
+  const { secret } = await createPhoneSession(db(), hashPhone(phone), now, now);
   await context.addCookies([
     { name: "ssd_session", value: secret, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
   ]);

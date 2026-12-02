@@ -99,7 +99,7 @@ export default async function WhatsAppSignInPage({
         </p>
         <form action={startWhatsAppAction} className="form box">
           <input type="hidden" name="next" value={next} />
-          {autoStart && <AutoSubmit />}
+          {autoStart && <AutoSubmit claimKey="ssd-whatsapp-start" />}
           <div>
             <button className="btn" type="submit">
               Get a sign-in code
