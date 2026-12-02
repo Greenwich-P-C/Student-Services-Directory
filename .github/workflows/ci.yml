@@ -54,6 +54,25 @@ jobs:
           npm run db:migrate
       - run: npm run build
 
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Static analysis of the workflow files. Fails on high-severity findings
+      # only. zizmor's version is pinned in `version`; bump it with the action.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          min-severity: high
+          advanced-security: false
+          annotations: true
+
   browser:
     name: End-to-end (Playwright)
     runs-on: ubuntu-latest

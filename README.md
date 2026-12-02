@@ -111,6 +111,27 @@ fallback. Without the secret the workflow does nothing. The limits and the
 ledger logic live in `.github/scripts/ai-review.ts`, with tests in
 `tests/ai-review.test.ts`.
 
+||||||| parent of 3a5004a (Add blocking zizmor check for workflows)
+
+## Static analysis
+
+Two checks look for security problems in pull requests. Neither replaces
+review, and neither is a Semgrep-equivalent rule set.
+
+- **zizmor** audits the files in `.github/workflows`. The `zizmor` job in
+  `ci.yml` pins zizmor to an exact version and fails the check on any
+  high-severity finding, such as an action that is not pinned to a commit SHA.
+  It reports nothing below high severity.
+- **CodeQL** default setup is meant to scan `javascript-typescript` and
+  `actions`. It is a repository setting, not a file in this repository. A
+  ruleset `code_scanning` rule blocks a merge on its high and critical alerts.
+  That rule has two limits:
+  - It does not apply to Dependabot PRs.
+  - It blocks only alerts whose lines all fall inside the PR's changes. An
+    alert the PR causes in code it did not change does not block the merge.
+
+ESLint and `tsc` stay as the code-quality checks.
+
 ## Deploy with Vercel
 
 After cutover, production deploys only through the **Deploy** workflow
