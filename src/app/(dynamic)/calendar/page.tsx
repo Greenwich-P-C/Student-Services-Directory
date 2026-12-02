@@ -69,7 +69,7 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
           </form>
         </div>
         {includeActivities && (
-          <p className="calendar-note">Usual sessions are based on the listing’s weekly schedule. Check the provider for changes.</p>
+          <p className="calendar-note">Usual sessions come from each listing’s weekly schedule. Check with the provider for individual camp dates and availability.</p>
         )}
         {fallback && (filter === "all" || filter === "pc") && (
           <p className="calendar-note">P&C dates last checked on 29 November 2026. <a href={SCHOOL_EVENTS_PAGE}>Check the school calendar for changes</a>.</p>

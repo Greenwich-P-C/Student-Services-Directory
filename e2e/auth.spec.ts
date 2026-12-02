@@ -8,11 +8,23 @@ test("signing in shows a WhatsApp code straight away; providers reach the email 
   // No extra step: the code and its QR come up at once.
   await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=%2Fcalendar$/);
   await expect(page.getByTestId("whatsapp-code")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Ask the P&C to update it" })).toBeVisible();
   await expect(page.getByLabel("Email address")).toHaveCount(0);
   await capture(page, testInfo, "06-sign-in", "Sign-in: the WhatsApp code at once, with a link to email sign-in");
   await page.getByRole("link", { name: "Sign in with email" }).click();
   await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fcalendar$/);
   await expect(page.getByRole("heading", { name: "Sign in with email" })).toBeVisible();
+});
+
+test("providers can find listing terms and start a new submission from browse", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await page.getByRole("banner").getByRole("link", { name: "List an activity" }).click();
+  await expect(page.getByRole("heading", { name: "List an activity", level: 1 })).toBeVisible();
+  await expect(page.getByText("Listings are free for the current school year.").first()).toBeVisible();
+  await capture(page, testInfo, "list-an-activity", "Public provider entry and listing terms");
+  await page.getByRole("link", { name: "Sign in with email to start" }).click();
+  await expect(page).toHaveURL(/\/sign-in\/email\?next=%2Fbusiness%2Flistings%2Fnew$/);
+  await expect(page.getByLabel("Email address")).toBeVisible();
 });
 
 test("requesting a sign-in link sends to check-your-email and never reveals the link on screen", async ({ page }, testInfo) => {

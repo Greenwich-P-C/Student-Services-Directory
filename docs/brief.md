@@ -53,13 +53,15 @@ A public directory of student-life services (sport, tutoring, music, languages a
 - **Session fields:** weekday, start and end time, location, whether it runs in term time, holidays or both, and transport (none, walking bus from school, or pickup from school) with notes. The provider runs any transport, not the P&C or the school.
 - **Filters:** category, weekday, time window, transport offered, year level, and term or holidays.
 - The browse masthead scrolls into a sticky toolbar with the activity-period shortcuts and Parent sign-in. Phones and tablets open filters from the toolbar. Desktop keeps the filter panel alongside the listings.
-- The directory highlights upcoming dates for the newsletter camps where the published schedule is known. The dated schedule is separate from the recurring session data used by filters.
+- The public category picker shows categories with at least one live listing. Providers and admins can still use empty categories.
+- The directory shows published camp dates on listing cards, in the holiday timetable and in the monthly calendar. The P&C can edit those dates in Admin → Calendar. Published dates are separate from recurring sessions. A provider's overall booking window leaves individual dates and availability for the provider to confirm.
 - Seasonal sports listings show the club's registration link and any known dates. If the dates do not establish a status, parents can check with the club. Sessions are optional. The listing stays visible outside the registration window so parents can find the club year-round, subject to the usual approval and school-year entitlement. Registration status changes at midnight in Australia/Sydney, and registration stays open through the closing date (year-round visibility chosen by the owner on 29 November 2026 AEDT).
 - P&C admins can manage P&C events, including hiding imported events, and edit term dates and pupil-free days in Admin → Calendar. The public calendar and holiday schedule use those edits. The first student day of Term 1 also sets the listing year.
-- Filter changes apply immediately once the page's scripts load. The plain GET form is available while scripts are loading or unavailable.
+- Filter changes apply immediately once the page's scripts load. The plain GET form is available while scripts are loading or unavailable. The mobile drawer shows the result count in its close button.
+- School holidays clears the weekday selection. Selecting a weekday switches to Term time. The After school preset matches sessions that start between 3 pm and 5 pm, inclusive. Explicit API time windows still constrain both the start and finish.
 - Filters match within a single session. "Thursday + walking bus" returns a listing only if one of its sessions is on Thursday and offers the walking bus.
 - A "by appointment" listing matches any weekday or time filter. It still needs a session that matches every other filter, transport included, and it shows a "By appointment" badge.
-- **Ordering within a category:** Featured listings first, alphabetically, then everyone else alphabetically. Like counts are shown but do not change the order.
+- **Ordering within a category:** Featured listings first, alphabetically, then everyone else alphabetically. A listing shows its like count from its first like. The count does not change the order.
 
 ### Stack
 

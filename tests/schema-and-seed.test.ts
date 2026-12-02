@@ -1,6 +1,8 @@
+import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { hashPhone } from "@/lib/phone";
+import { filterListings } from "@/lib/listings/browse-params";
 import { searchPublicListings, getPublicListing } from "@/lib/listings/public";
 import { listOwnListings } from "@/lib/listings/editor";
 import { FICTIONAL_MOBILES, SEED_PARENTS, seedMissingSynthetic, seedSynthetic } from "@/lib/seed";
@@ -129,6 +131,12 @@ describe("prototype seed", () => {
       ]),
     );
 
+    const yearThreeHolidays = { yearLevel: 3, period: "holidays" } as const;
+    expect((await searchPublicListings(db.pool, yearThreeHolidays, NOW)).map((l) => l.name)).toContain(
+      "Galuwa Recreation Centre",
+    );
+    expect(filterListings(all, yearThreeHolidays).map((l) => l.name)).toContain("Galuwa Recreation Centre");
+
     // Featured only for a paid Premium; the fee-waived Premium is listed, not Featured.
     expect(all.filter((l) => l.featured).map((l) => [l.name, l.labels.featured])).toEqual([
       ["Kids! Multi-Sport Academy", "Featured"],
@@ -161,6 +169,29 @@ describe("prototype seed", () => {
       (await searchPublicListings(db.pool, { weekday: 4, period: "term" }, NOW)).map((l) => l.name),
     ).not.toContain("Greenwich/Wollstonecraft Scout Group");
     expect(all.find((l) => l.name.startsWith("Keyboard Lessons"))?.labels.years).toBe("Year levels not stated");
+  });
+
+  it("refreshes only the unchanged published prototype details", async () => {
+    const { listings } = await seedSynthetic(db.pool, NOW);
+    const galuwaId = listings["Galuwa Recreation Centre"]!;
+    const academyId = listings["Junior Basketball Academy (The Y)"]!;
+    const sportsCampsId = listings["Australian Sports Camps (ASC)"]!;
+    const oldCopy = "Multi-sport school holiday camps (tennis, pickleball, soccer and basketball) at one Lane Cove centre. Half day $70, full day $90, full week $330, after care $16. Camps run in December 2026 and January–February 2027.";
+    await db.pool.query("UPDATE listing_revisions SET description = $2 WHERE listing_id = $1", [galuwaId, oldCopy]);
+    await db.pool.query("UPDATE listing_revisions SET description = 'A newer description.' WHERE listing_id = $1", [sportsCampsId]);
+    await db.pool.query(
+      "UPDATE sessions SET location = 'North Sydney Boys High School' WHERE revision_id = (SELECT live_revision_id FROM listings WHERE id = $1)",
+      [academyId],
+    );
+
+    const migration = await readFile(new URL("../db/migrations/0016_launch_listing_details.sql", import.meta.url), "utf8");
+    await db.pool.query(migration);
+
+    const [galuwa] = await listOwnListings(db.pool, "galuwa@owners.example.test");
+    expect(galuwa?.live?.description).toContain("$90 for one full day");
+    expect(galuwa?.pending?.description).toBe(oldCopy);
+    expect((await getPublicListing(db.pool, sportsCampsId, NOW))?.description).toBe("A newer description.");
+    expect((await getPublicListing(db.pool, academyId, NOW))?.sessions[0]?.location).toContain("127 Falcon Street");
   });
 
   it("leaves the ABN blank for newsletter listings and attaches their sample artwork", async () => {

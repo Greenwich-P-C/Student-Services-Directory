@@ -22,6 +22,14 @@ import { displayPhone } from "@/lib/phone";
 
 export const metadata: Metadata = { title: "Sign in with WhatsApp", robots: { index: false } };
 
+const parentHelp = (
+  <p className="hint parent-sign-in-help">
+    Anyone can browse the directory. Parents on the P&amp;C&rsquo;s list can sign in to like listings.
+    The directory uses a coded version of your WhatsApp number to match you to the list.
+    Changed your number? <a href="https://greenwich-p.schools.nsw.gov.au/p-c">Ask the P&amp;C to update it</a>.
+  </p>
+);
+
 function withNext(path: string, next: string, flag?: string): string {
   const params = new URLSearchParams();
   if (next !== "/") params.set("next", next);
@@ -71,6 +79,7 @@ export default async function WhatsAppSignInPage({
             Back to the directory
           </Link>
         </p>
+        {parentHelp}
         {emailLink}
       </div>
     );
@@ -106,6 +115,7 @@ export default async function WhatsAppSignInPage({
             </button>
           </div>
         </form>
+        {parentHelp}
         {emailLink}
       </div>
     );
@@ -150,6 +160,7 @@ export default async function WhatsAppSignInPage({
         </p>
         <WhatsAppWaiter next={next} code={pending.code} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
       </section>
+      {parentHelp}
       {emailLink}
 
       {simulate && (
