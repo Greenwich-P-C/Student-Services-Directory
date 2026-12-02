@@ -39,7 +39,7 @@ export const POST = idRoute(async (request: Request, id: string) => {
   if (typeof body.grantFeatured === "boolean") {
     grantFeatured = body.grantFeatured;
   }
-  const result = await approveRevision(db, admin.email, id, new Date(), {
+  const result = await approveRevision(db, admin.adminEmail, id, new Date(), {
     expectedLiveRevisionId,
     expectedPendingVersion,
     grantFeatured,

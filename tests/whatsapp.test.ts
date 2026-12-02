@@ -522,7 +522,8 @@ describe("migration 0013", () => {
         [randomBytes(32), hashEmail("owner@example.test"), randomBytes(32)],
       );
 
-      expect(await migrate(url, MIGRATIONS_DIR, env, NOW)).toEqual(["0013_whatsapp_parent_sign_in.sql"]);
+      // Later migrations may follow; 0013 runs first.
+      expect((await migrate(url, MIGRATIONS_DIR, env, NOW))[0]).toBe("0013_whatsapp_parent_sign_in.sql");
 
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_emails")).rows[0].n).toBe(0);
       expect((await client.query("SELECT count(*)::int AS n FROM allowlist_phones")).rows[0].n).toBe(0);

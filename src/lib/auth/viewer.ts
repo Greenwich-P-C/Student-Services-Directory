@@ -6,23 +6,31 @@ import { sessionIdentity } from "./tokens";
 
 /**
  * Who is making the request, with every role resolved in one query.
- * Businesses and admins sign in by email; parents sign in with WhatsApp
- * (owner decision, 2026-12-01), so a viewer has an email or a phone hash,
- * never both.
+ * Businesses sign in by email; parents sign in with WhatsApp (owner decision,
+ * 2026-12-01). Admins sign in with WhatsApp, or by email as a backup (owner
+ * decision, 2026-12-02), so a viewer has an email or a phone hash, never both.
  */
 export interface Viewer {
-  /** Business and admin sign-ins. Null for a parent signed in with WhatsApp. */
+  /** Business and admin email sign-ins. Null for a WhatsApp sign-in. */
   email: string | null;
-  /** Keyed hash of a WhatsApp parent's phone number, as allowlist and like rows store it. */
+  /** Keyed hash of a WhatsApp sign-in's phone number, as allowlist, admin and like rows store it. */
   phoneHash: Buffer | null;
   isAdmin: boolean;
+  /**
+   * The admin's email on the admin list, however they signed in. Admin
+   * writes record it (approvals, payments, added admins). Null for non-admins.
+   */
+  adminEmail: string | null;
   /** On the list of current parents, so may like. */
   isApprovedParent: boolean;
   businessId: string | null;
 }
 
-/** A business or admin: someone signed in by email. */
+/** A business or admin signed in by email. */
 export type EmailViewer = Viewer & { email: string };
+
+/** An admin, signed in by email or WhatsApp. */
+export type AdminViewer = Viewer & { isAdmin: true; adminEmail: string };
 
 export async function viewerForEmail(db: Queryable, email: string): Promise<EmailViewer> {
   const { rows } = await db.query<{ is_admin: boolean; business_id: string | null }>(
@@ -35,17 +43,27 @@ export async function viewerForEmail(db: Queryable, email: string): Promise<Emai
     email,
     phoneHash: null,
     isAdmin: row.is_admin,
+    adminEmail: row.is_admin ? email : null,
     isApprovedParent: false,
     businessId: row.business_id,
   };
 }
 
 export async function viewerForPhoneHash(db: Queryable, phoneHash: Buffer): Promise<Viewer> {
-  const { rows } = await db.query<{ is_parent: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1) AS is_parent",
+  const { rows } = await db.query<{ is_parent: boolean; admin_email: string | null }>(
+    `SELECT EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1) AS is_parent,
+            (SELECT email FROM admins WHERE phone_hash = $1) AS admin_email`,
     [phoneHash],
   );
-  return { email: null, phoneHash, isAdmin: false, isApprovedParent: rows[0]!.is_parent, businessId: null };
+  const row = rows[0]!;
+  return {
+    email: null,
+    phoneHash,
+    isAdmin: row.admin_email !== null,
+    adminEmail: row.admin_email,
+    isApprovedParent: row.is_parent,
+    businessId: null,
+  };
 }
 
 export async function getViewer(
@@ -68,17 +86,21 @@ export function isEmailViewer(viewer: Viewer | null): viewer is EmailViewer {
   return typeof viewer?.email === "string";
 }
 
-/** Business features need an email sign-in; a WhatsApp parent sign-in can't use them. */
+export function isAdminViewer(viewer: Viewer | null): viewer is AdminViewer {
+  return viewer?.isAdmin === true && typeof viewer.adminEmail === "string";
+}
+
+/** Business features need an email sign-in; a WhatsApp sign-in can't use them. */
 export async function requireEmailViewer(db: Queryable, headers: HeaderGetter, now?: Date): Promise<EmailViewer> {
   const viewer = await requireViewer(db, headers, now);
   if (!isEmailViewer(viewer)) {
-    throw new AppError("forbidden", "Providers and admins sign in with email. Sign out and sign in with your email.");
+    throw new AppError("forbidden", "Providers sign in with email. Sign out and sign in with your email.");
   }
   return viewer;
 }
 
-export async function requireAdmin(db: Queryable, headers: HeaderGetter, now?: Date): Promise<EmailViewer> {
+export async function requireAdmin(db: Queryable, headers: HeaderGetter, now?: Date): Promise<AdminViewer> {
   const viewer = await requireViewer(db, headers, now);
-  if (!isEmailViewer(viewer) || !viewer.isAdmin) throw new AppError("forbidden", "Admins only.");
+  if (!isAdminViewer(viewer)) throw new AppError("forbidden", "Admins only.");
   return viewer;
 }

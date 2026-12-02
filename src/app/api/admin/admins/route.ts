@@ -9,12 +9,12 @@ export const GET = route(async (request: Request) => {
   return json({ admins: await listAdmins(db) });
 });
 
-/** Body: { email } */
+/** Body: { email, phone? } where phone is the WhatsApp number the new admin signs in with. */
 export const POST = route(async (request: Request) => {
   const db = getDb();
   const admin = await requireAdmin(db, request.headers);
-  const body = (await readJson(request)) as { email?: unknown };
-  return json({ ok: true, email: await addAdmin(db, admin.email, body.email) }, { status: 201 });
+  const body = (await readJson(request)) as { email?: unknown; phone?: unknown };
+  return json({ ok: true, email: await addAdmin(db, admin.adminEmail, body.email, body.phone) }, { status: 201 });
 });
 
 /** Body: { email } */
@@ -22,6 +22,6 @@ export const DELETE = route(async (request: Request) => {
   const db = getDb();
   const admin = await requireAdmin(db, request.headers);
   const body = (await readJson(request)) as { email?: unknown };
-  await removeAdmin(db, admin.email, body.email);
+  await removeAdmin(db, admin.adminEmail, body.email);
   return json({ ok: true });
 });

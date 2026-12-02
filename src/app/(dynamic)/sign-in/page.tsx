@@ -1,10 +1,16 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 import { startWhatsAppAction } from "@/app/actions/auth";
-import { SignInForm } from "@/components/sign-in-form";
 import { safeNextPath } from "@/lib/auth/sign-in";
 
 export const metadata: Metadata = { title: "Sign in" };
 
+/**
+ * Parents and P&C admins sign in with WhatsApp (owner decisions, 2026-12-01
+ * and 2026-12-02). The email form lives on its own page so parents never see
+ * it here; providers and admins in need of the backup follow the link.
+ */
 export default async function SignInPage({
   searchParams,
 }: {
@@ -12,29 +18,27 @@ export default async function SignInPage({
 }) {
   const params = await searchParams;
   const next = safeNextPath(typeof params.next === "string" ? params.next : "/");
-  const expired = params.expired === "1";
+  // Older links sent email flags here; the email form has its own page now.
+  if (params.expired === "1" || params.use === "email") {
+    const query = new URLSearchParams();
+    if (next !== "/") query.set("next", next);
+    if (params.expired === "1") query.set("expired", "1");
+    if (params.use === "email") query.set("use", "email");
+    redirect(`/sign-in/email?${query.toString()}`);
+  }
+  const emailHref = next === "/" ? "/sign-in/email" : `/sign-in/email?next=${encodeURIComponent(next)}`;
   return (
     <div className="page page-narrow">
       <h1>Sign in</h1>
-      {expired && (
-        <p className="flash flash-error" role="alert">
-          That sign-in link has expired or was already used. Ask for a new one below.
-        </p>
-      )}
-      {params.use === "email" && (
-        <p className="flash flash-info" role="status">
-          Providers and P&amp;C admins sign in with email. Ask for a link below.
-        </p>
-      )}
       <p className="lede">
         There&rsquo;s no password, and you stay signed in on this device for a year. Browsing never needs a sign-in.
       </p>
 
-      <section className="box stack" aria-labelledby="parents-h">
-        <h2 id="parents-h">Parents</h2>
+      <section className="box stack" aria-labelledby="whatsapp-h">
+        <h2 id="whatsapp-h">Sign in with WhatsApp</h2>
         <p style={{ margin: 0 }}>
-          Sign in with WhatsApp to like listings. You&rsquo;ll send the P&amp;C a short code from the mobile number the
-          P&amp;C has for you.
+          You&rsquo;ll send the P&amp;C a short code from WhatsApp, from the mobile number the P&amp;C has for you.
+          Parents can then like listings, and P&amp;C admins can open the admin console.
         </p>
         <form action={startWhatsAppAction}>
           <input type="hidden" name="next" value={next} />
@@ -44,26 +48,13 @@ export default async function SignInPage({
         </form>
       </section>
 
-      <section className="stack" aria-labelledby="providers-h" style={{ marginTop: 14 }}>
-        <h2 id="providers-h">Providers and P&amp;C admins</h2>
-        <p className="hint">We&rsquo;ll email you a link that signs you in.</p>
-        <SignInForm next={next} />
-      </section>
-
-      <div className="box" style={{ marginTop: 14 }}>
-        <h2>Who needs to sign in?</h2>
-        <ul>
-          <li>
-            <strong>Parents</strong> only to like a listing, with WhatsApp.
-          </li>
-          <li>
-            <strong>Providers</strong> to create or edit their listings, with email.
-          </li>
-          <li>
-            <strong>P&amp;C admins</strong> to approve listings and record payments, with email.
-          </li>
-        </ul>
-      </div>
+      <p className="muted" style={{ marginTop: 14 }}>
+        Listing a business?{" "}
+        <Link href={emailHref} prefetch={false}>
+          Providers sign in with email
+        </Link>
+        .
+      </p>
     </div>
   );
 }

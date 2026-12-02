@@ -67,9 +67,15 @@ describe("schema", () => {
     );
     const all = rows.map((r) => `${r.table_name}.${r.column_name}`);
     expect(all.filter((c) => /wwcc/.test(c))).toEqual(["listing_revisions.wwcc_condition_accepted"]);
-    // Parent phone numbers are kept only as 32-byte keyed hashes.
+    // Parent and admin phone numbers are kept only as 32-byte keyed hashes.
     const hashed = rows.filter((r) => r.column_name === "phone_hash");
-    expect(hashed.map((r) => r.table_name).sort()).toEqual(["allowlist_phones", "auth_sessions", "likes", "whatsapp_sign_ins"]);
+    expect(hashed.map((r) => r.table_name).sort()).toEqual([
+      "admins",
+      "allowlist_phones",
+      "auth_sessions",
+      "likes",
+      "whatsapp_sign_ins",
+    ]);
     expect(hashed.every((r) => r.data_type === "bytea")).toBe(true);
     expect(all.filter((c) => /child|class|phone/.test(c) && !c.endsWith(".phone_hash"))).toEqual(["listing_revisions.contact_phone"]);
   });

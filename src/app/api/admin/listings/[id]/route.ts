@@ -34,7 +34,7 @@ export const PATCH = idRoute(async (request: Request, id: string) => {
         : null;
   if (target === "live") {
     const featured = typeof body.featured === "boolean" ? body.featured : undefined;
-    const { revisionId } = await adminEditLiveListing(db, admin.email, id, input, {
+    const { revisionId } = await adminEditLiveListing(db, admin.adminEmail, id, input, {
       featured,
       expectedLiveRevisionId,
     });
@@ -57,7 +57,7 @@ export const PATCH = idRoute(async (request: Request, id: string) => {
 
   const grantFeatured = typeof body.grantFeatured === "boolean" ? body.grantFeatured : undefined;
   if (body.approve === true) {
-    const result = await adminSaveAndApprovePending(db, admin.email, id, input, {
+    const result = await adminSaveAndApprovePending(db, admin.adminEmail, id, input, {
       expectedLiveRevisionId,
       expectedPendingRevisionId,
       expectedPendingVersion,

@@ -2,8 +2,9 @@
 
 School families can browse local activities and services. A P&C admin reviews
 listings and edits. Parents on the P&C's list sign in with WhatsApp and can like
-listings. Businesses and admins sign in with a link sent by email. The P&C does
-not endorse or verify providers.
+listings. P&C admins sign in with WhatsApp too, with an emailed link as a
+backup. Businesses sign in with a link sent by email. The P&C does not endorse
+or verify providers.
 
 The source is available to read on GitHub. See [LICENSE](LICENSE) for the
 copyright terms and [SECURITY.md](SECURITY.md) for private vulnerability reports.
@@ -286,6 +287,12 @@ Each IP address can have 30 codes waiting at once, so parents sharing school
 Wi-Fi can still sign in. New codes stop while 5,000 sign-ins started in the
 last 10 minutes are still stored; a finished sign-in deletes its row. The
 sign-in table stores a keyed hash of the address, never the address itself.
+
+Admins sign in the same way. The Admins page holds a WhatsApp number for each
+admin, stored only as a keyed hash. A sign-in from that number opens the admin
+console as that admin, and admin writes record the admin's email as before.
+The main sign-in page shows only WhatsApp. Providers, and admins who can't use
+WhatsApp, sign in by email at `/sign-in/email`.
 
 The parent list holds phone numbers. An admin replaces it on the Parent
 allowlist page from the family form's CSV export or a pasted list of the P&C

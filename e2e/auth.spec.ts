@@ -3,10 +3,21 @@ import { issueMagicLinkToken } from "../src/lib/auth/tokens";
 import { NOW } from "./env";
 import { capture, db, who } from "./helpers";
 
-test("requesting a sign-in link sends to check-your-email and never reveals the link on screen", async ({ page }, testInfo) => {
+test("the sign-in page offers only WhatsApp; providers reach the email form on its own page", async ({ page }, testInfo) => {
   await page.goto("/sign-in");
   await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-  await capture(page, testInfo, "06-sign-in", "Sign-in: email form, who needs to sign in");
+  await expect(page.getByRole("button", { name: "Sign in with WhatsApp" })).toBeVisible();
+  await expect(page.getByLabel("Email address")).toHaveCount(0);
+  await capture(page, testInfo, "06-sign-in", "Sign-in: WhatsApp only, with a link for providers");
+  await page.getByRole("link", { name: "Providers sign in with email" }).click();
+  await expect(page).toHaveURL(/\/sign-in\/email$/);
+  await expect(page.getByRole("heading", { name: "Sign in with email" })).toBeVisible();
+});
+
+test("requesting a sign-in link sends to check-your-email and never reveals the link on screen", async ({ page }, testInfo) => {
+  await page.goto("/sign-in/email");
+  await expect(page.getByRole("heading", { name: "Sign in with email" })).toBeVisible();
+  await capture(page, testInfo, "06b-sign-in-email", "Email sign-in for providers, and admins as a backup");
   await page.getByLabel("Email address").fill(`default-${who(testInfo)}@example.test`);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page).toHaveURL(/\/sign-in\/check$/);
@@ -40,6 +51,6 @@ test("an expired or reused link asks for a new one", async ({ page }) => {
   await page.goto("/auth/verify?token=not-a-real-token-xxxxxxxxxxxxxxxxxxxxxxx");
   await expect(page.getByRole("heading", { name: "Finish signing in" })).toBeVisible();
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page).toHaveURL(/\/sign-in\?expired=1$/);
+  await expect(page).toHaveURL(/\/sign-in\/email\?expired=1$/);
   await expect(page.locator(".flash-error")).toContainText("expired or was already used");
 });

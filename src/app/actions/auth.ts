@@ -54,7 +54,7 @@ export async function finishSignInAction(form: FormData): Promise<void> {
   const next = safeNextPath(formString(form, "next"));
   const h = await headers();
   const signedIn = await completeSignIn(getDb(), token, requestNow(h));
-  if (!signedIn) redirect("/sign-in?expired=1");
+  if (!signedIn) redirect("/sign-in/email?expired=1");
   await setSessionCookie(signedIn.sessionSecret);
   redirect(next);
 }

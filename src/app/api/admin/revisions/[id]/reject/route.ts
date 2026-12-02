@@ -19,7 +19,7 @@ export const POST = idRoute(async (request: Request, id: string) => {
   }
   const result = await rejectRevision(
     db,
-    admin.email,
+    admin.adminEmail,
     id,
     typeof body.note === "string" ? body.note : null,
     new Date(),

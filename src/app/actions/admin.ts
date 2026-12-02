@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAdmin, removeAdmin } from "@/lib/admin/admins";
+import { addAdmin, clearAdminPhone, removeAdmin, setAdminPhone } from "@/lib/admin/admins";
 import { revalidatePublicDirectory } from "@/lib/cache";
 import {
   addAllowlistPhone,
@@ -78,7 +78,7 @@ export async function changeCalendarAction(form: FormData) {
     if (!change || !year) throw new AppError("bad_request", "Check the calendar details and dates.");
     switch (change.intent) {
       case "save-pc":
-        await savePcEvent(db, viewer.email, { ...change, startTime: change.startTime || null });
+        await savePcEvent(db, viewer.adminEmail, { ...change, startTime: change.startTime || null });
         break;
       case "remove-pc":
         await removePcEvent(db, change.id);
@@ -139,7 +139,7 @@ export async function approveAction(form: FormData) {
       ? "Approved and published for the current school year."
       : "Approved. The new version is live once the listing is paid for this year.",
     async () => {
-      const result = await approveRevision(db, viewer.email, formString(form, "revisionId"), now, {
+      const result = await approveRevision(db, viewer.adminEmail, formString(form, "revisionId"), now, {
         expectedLiveRevisionId,
         expectedPendingVersion,
         grantFeatured,
@@ -165,7 +165,7 @@ export async function setFeaturedAction(form: FormData) {
   await attempt(
     "/admin/listings",
     featured ? "Marked as Featured for the current school year." : "Removed Featured placement.",
-    () => setListingFeatured(db, viewer.email, formString(form, "listingId"), featured, now),
+    () => setListingFeatured(db, viewer.adminEmail, formString(form, "listingId"), featured, now),
   );
 }
 
@@ -201,7 +201,7 @@ export async function adminSaveListingAction(prev: EditorState, form: FormData):
     if (intent === "save_live") {
       await adminEditLiveListing(
         db,
-        viewer.email,
+        viewer.adminEmail,
         listingId,
         input,
         { featured: liveFeatured, expectedLiveRevisionId },
@@ -210,7 +210,7 @@ export async function adminSaveListingAction(prev: EditorState, form: FormData):
     } else if (intent === "save_and_approve") {
       const result = await adminSaveAndApprovePending(
         db,
-        viewer.email,
+        viewer.adminEmail,
         listingId,
         input,
         {
@@ -285,7 +285,7 @@ export async function rejectAction(form: FormData) {
   await attempt("/admin", "Rejected. Any live version stays as it was.", async () => {
     const result = await rejectRevision(
       db,
-      viewer.email,
+      viewer.adminEmail,
       formString(form, "revisionId"),
       formString(form, "note") || null,
       now,
@@ -316,7 +316,7 @@ export async function recordEntitlementAction(form: FormData) {
     paymentRef: basis === "paid" ? formString(form, "paymentRef") : undefined,
     eligibilityRef: basis === "nfp" ? formString(form, "eligibilityRef") : undefined,
   };
-  await attempt("/admin/listings", "Entitlement recorded.", () => recordEntitlement(db, viewer.email, input, now));
+  await attempt("/admin/listings", "Entitlement recorded.", () => recordEntitlement(db, viewer.adminEmail, input, now));
 }
 
 export async function createCategoryAction(form: FormData) {
@@ -341,12 +341,28 @@ export async function deleteCategoryAction(form: FormData) {
 
 export async function addAdminAction(form: FormData) {
   const { db, viewer } = await requireAdminAction();
-  await attempt("/admin/admins", "Admin added.", () => addAdmin(db, viewer.email, formString(form, "email")));
+  await attempt("/admin/admins", "Admin added.", () =>
+    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone")),
+  );
 }
 
 export async function removeAdminAction(form: FormData) {
   const { db, viewer } = await requireAdminAction();
-  await attempt("/admin/admins", "Admin removed.", () => removeAdmin(db, viewer.email, formString(form, "email")));
+  await attempt("/admin/admins", "Admin removed.", () => removeAdmin(db, viewer.adminEmail, formString(form, "email")));
+}
+
+export async function setAdminPhoneAction(form: FormData) {
+  const { db } = await requireAdminAction();
+  await attempt("/admin/admins", "WhatsApp number saved.", () =>
+    setAdminPhone(db, formString(form, "email"), formString(form, "phone")),
+  );
+}
+
+export async function clearAdminPhoneAction(form: FormData) {
+  const { db } = await requireAdminAction();
+  await attempt("/admin/admins", "WhatsApp number removed. That admin can still sign in by email.", () =>
+    clearAdminPhone(db, formString(form, "email")),
+  );
 }
 
 export interface AllowlistPreview {
