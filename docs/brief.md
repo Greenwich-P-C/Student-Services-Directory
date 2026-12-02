@@ -4,7 +4,7 @@ Settled with the owner on 2026-11-20 (AEDT). It passed an independent readiness 
 
 ## Goal
 
-A public directory of student-life services (sport, tutoring, music, languages and so on) for one NSW school, run by the school's P&C. Businesses pay a small fee to list, and approved school parents can like listings. Running costs must be as close to zero as possible.
+A public directory of student-life services (sport, tutoring, music, languages and so on) for one NSW school, run by the school's P&C. Businesses pay a small fee to list, and approved school parents can like listings after signing in with WhatsApp. Running costs must be as close to zero as possible.
 
 ## Decisions
 
@@ -35,13 +35,15 @@ A public directory of student-life services (sport, tutoring, music, languages a
 ### Parents and likes
 
 - Anyone can browse. Signing in is needed only to like a listing.
-- A like belongs to an approved parent email, one per listing, and parents can unlike. A like counts only while its email is on the allowlist. Likes carry over between school years and stop counting only while that parent is off the list (owner decision, 2026-11-30 AEDT; updated from counting against the current year's list). Listings show "Liked by N parents".
-- The allowlist comes from the P&C's annual family form, a Google Form also used for access to the WhatsApp class groups. The 2027 form adds a parent email field and a consent line covering directory sign-in. There is one active list of current parents, with no years (owner decision, 2026-11-30 AEDT). An admin uploads the responses as a CSV, which replaces the list: anyone not in the file comes off it. During the school year admins can add or remove single emails. Store only a keyed hash (HMAC-SHA256 with `EMAIL_HASH_KEY`) of the lowercased email (owner decision, 2026-11-30 AEDT; updated from storing the lowercased email and the year). Likes, sign-in links and sessions store the same hash, never the email as text. Admin and business emails stay as text because the app emails them and prefills Stripe checkout. Duplicate rows collapse on email. Never import child names, classes or phone numbers.
+- A like belongs to an approved parent's phone number, one per listing, and parents can unlike. A like counts only while its number is on the parent list (owner decision, 2026-12-01 AEDT; updated from parent emails). Likes carry over between school years and stop counting only while that parent is off the list (owner decision, 2026-11-30 AEDT; updated from counting against the current year's list). Listings show "Liked by N parents".
+- The parent list holds WhatsApp phone numbers (owner decision, 2026-12-01 AEDT; updated from parent emails). It comes from the P&C's annual family form, a Google Form also used for access to the WhatsApp class groups, or from the members of the P&C's WhatsApp group. The family form needs a consent line covering directory sign-in. There is one active list of current parents, with no years (owner decision, 2026-11-30 AEDT). An admin uploads the form's CSV, or pastes the group's member numbers, and that replaces the list: anyone not in it comes off it. During the school year admins can add or remove single numbers. Store only a keyed hash (HMAC-SHA256 with `EMAIL_HASH_KEY`) of the number in E.164 form (owner decision, 2026-12-01 AEDT). Likes, WhatsApp sign-ins and parent sessions store the same hash, never the number as text. Admin and business emails stay as text because the app emails them and prefills Stripe checkout. Duplicate rows collapse on the number. Never import child names or classes.
 
 ### Accounts
 
-- Parents, businesses and admins all sign in with a magic link sent by email. Admins are the emails on an admin list. Sessions last a long time, so parents rarely need to sign in again.
-- Cloudflare Zero Trust / Access SSO was removed on 2026-11-26 (AEDT) by owner decision; sign-in uses magic links only.
+- Parents sign in with WhatsApp only (owner decision, 2026-12-01 AEDT). The site shows a short code, and the parent sends it from WhatsApp to the P&C's business number. Meta's webhook gives the sender's number, which signs that browser in. The P&C never messages a parent first, and messages people send to a business are free.
+- Businesses and admins sign in with a magic link sent by email. Admins are the emails on an admin list. An email sign-in can't like listings.
+- Sessions last a long time, so parents rarely need to sign in again.
+- Cloudflare Zero Trust / Access SSO was removed on 2026-11-26 (AEDT) by owner decision.
 - A business account can own more than one listing.
 
 ### Listings, sessions and filters
@@ -81,13 +83,16 @@ Changed by the owner on 2026-11-20 (AEDT): the app runs on Vercel with Neon Post
 | Built-in Stripe Checkout with webhooks | It costs more to build than ~$600 a term of fees justifies. |
 | No-code tools (Softr, Glide, Airtable) | US$20–60 a month, and the allowlist and like rules would be clumsy to build. |
 | Any email can like, or likes by cookie | Too easy to inflate a listing's count. |
+| WhatsApp codes sent by the P&C to parents | Meta charges about A$0.015 for each authentication message, and every message needs an approved template. A code the parent sends to the P&C costs nothing (2026-12-01). |
+| Allow only members of the P&C's WhatsApp group, read through the API | Meta's API can't read groups made in the WhatsApp app, and groups it manages hold at most 8 people. Tools that log in as a member's phone break WhatsApp's terms. Admins paste the member list instead (2026-12-01). |
+| Parents sign in by email or WhatsApp | One parent on both lists could like a listing twice (2026-12-01). |
 
 ## Prototype acceptance
 
 - The "Thursday + walking bus" filter returns only listings with a Thursday session that offers the walking bus. A "by appointment" listing still needs a session with the walking bus.
 - A pending edit, such as an upgrade from Standard to Premium, leaves the approved Standard listing live.
 - Listings of every tier expire at 00:00 Australia/Sydney on the next year's Term 1 Day 1 (updated from 31 December, as above).
-- An email removed from the allowlist, singly or by a new upload, no longer counts toward like totals. Likes from parents still on the list keep counting across the Term 1 change.
+- A number removed from the parent list, singly or by a new upload, no longer counts toward like totals. Likes from parents still on the list keep counting across the Term 1 change.
 - A listing without an approval and a current-year entitlement (paid or not-for-profit) never appears publicly.
 - Featured listings carry the "Featured" label (updated from "Featured (paid)", as above), and the footer carries the disclaimer.
 
@@ -107,3 +112,5 @@ Changed by the owner on 2026-11-20 (AEDT): the app runs on Vercel with Neon Post
 - NSW OCG, parent guidance: https://ocg.nsw.gov.au/parents-and-carers/what-parents-need-know-about-working-children-check
 - OAIC, privacy for not-for-profits: https://www.oaic.gov.au/privacy/privacy-guidance-for-organisations-and-government-agencies/organisations/privacy-for-not-for-profits%2C-including-charities
 - ACCC, paid ranking (trivago): https://www.accc.gov.au/media-release/trivago-misled-consumers-about-hotel-room-rates
+- WhatsApp Business Platform pricing: https://developers.facebook.com/docs/whatsapp/pricing
+- ACMA phone numbers for use in fiction: https://www.acma.gov.au/phone-numbers-use-tv-shows-films-and-creative-works
