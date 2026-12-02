@@ -132,18 +132,21 @@ refuses everything else:
 
 - The Vercel project's framework preset is Next.js, its build command is
   exactly `npm run db:apply-artwork && npm run build`, and it sets no install
-  command, ignored build step command, root directory or output directory.
+  command, ignored build step command, root directory or output directory. Leave
+  the Output Directory override off: an empty override counts as one.
   Until cutover step 6 changes the live build command, this keeps production
   dispatch closed.
 - The ref's `build`, `db:apply-artwork` and `db:migrate` scripts equal the
   values in `SUPPORTED_SCRIPTS` in `scripts/deploy/deploy.ts`, and
   `package.json` defines no install, `prepare` or pre/post hook for those
   scripts, even an unused one.
-- The ref's `vercel.json` sets only routing and scheduling keys (`regions`,
-  `git`, `crons`, `headers`, `redirects`, `rewrites`, `cleanUrls`,
+- The ref's `vercel.json` sets only `$schema` and routing and scheduling keys
+  (`regions`, `git`, `crons`, `headers`, `redirects`, `rewrites`, `cleanUrls`,
   `trailingSlash`), never a build, install or ignore command or a builder. No
   other Vercel configuration file (`vercel.ts`, `vercel.toml`, `now.json` and
-  the like) may exist in the repository root.
+  the like) may exist in the repository root, and the ref may not track a
+  `.vercel/` directory: the Vercel CLI reads a `.vercel/vercel.json` in place of
+  the root one.
 
 To change one of those scripts, update `SUPPORTED_SCRIPTS` in the same PR. Once
 it merges, the workflow on `main` accepts the new value, and older refs with the
@@ -155,7 +158,7 @@ old value are refused like any revision that predates the current build.
 | GitHub environment `production` | Deployment branches limited to `main`, so only the workflow file on `main` can read the secrets. |
 | GitHub environment variable `PRODUCTION_DOMAIN` | The hostname that serves the site. Optional for `production` (defaults to `greenwichpnc.org.au`). **Required** on `rehearsal`. The workflow refuses a domain that is not a verified production domain of the `VERCEL_PROJECT_ID` project: unverified, redirecting, assigned to a Git branch, or served by another project. Use a custom domain for the rehearsal project too, because Standard Protection also covers `*.vercel.app` hostnames and would refuse the smoke test. |
 | Vercel project, Settings, Git | At cutover: repository disconnected. `vercel.json` then turns Git deployments off for every branch. |
-| Vercel project, Build and Development Settings | At cutover: Framework Preset Next.js; Build Command exactly `npm run db:apply-artwork && npm run build`; Install Command, Output Directory, Ignored Build Step and Root Directory left at their defaults. The workflow runs the migrations, so the build never does. |
+| Vercel project, Build and Development Settings | At cutover: Framework Preset Next.js; Build Command exactly `npm run db:apply-artwork && npm run build`; Install Command, Output Directory, Ignored Build Step and Root Directory left at their defaults, with their override switches off. The workflow runs the migrations, so the build never does. |
 | Vercel project, Deployment Protection | Standard Protection (Vercel's `all_except_custom_domains`). It keeps the staged deployment's generated URL private until migration finishes and leaves the custom domain public. The workflow refuses to build under any other mode, including "All Deployments", which would also block the public site, and refuses to migrate if an anonymous request to the staged URL succeeds. |
 
 The `EMAIL_HASH_KEY` secret must equal the key the deployed app reads. Keep the
