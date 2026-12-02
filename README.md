@@ -119,9 +119,11 @@ Two checks look for security problems in pull requests. Neither replaces
 review, and neither is a Semgrep-equivalent rule set.
 
 - **zizmor** audits the files in `.github/workflows`. The `zizmor` job in
-  `ci.yml` pins zizmor to an exact version and fails the check on any
-  high-severity finding, such as an action that is not pinned to a commit SHA.
-  It reports nothing below high severity.
+  `ci.yml` fails the check on any high-severity finding, such as an action that
+  is not pinned to a commit SHA. It reports nothing below high severity. The
+  repository's Actions policy allows only actions created by GitHub or owned by
+  Greenwich-P-C, so the job installs zizmor from PyPI instead of using its
+  action. `.github/zizmor-requirements.txt` pins the version and file hashes.
 - **CodeQL** default setup is meant to scan `javascript-typescript` and
   `actions`. It is a repository setting, not a file in this repository. A
   ruleset `code_scanning` rule blocks a merge on its high and critical alerts.
