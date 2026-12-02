@@ -138,11 +138,13 @@ export const FORBIDDEN_HOOKS = [
   "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies",
   "prebuild", "postbuild", "predb:apply-artwork", "postdb:apply-artwork", "predb:migrate", "postdb:migrate",
 ];
+/** Configuration files Vercel reads besides vercel.json. */
+export const OTHER_VERCEL_CONFIG = /^(vercel\.(ts|mts|cts|js|mjs|cjs|toml|yaml|yml)|now\.json)$/i;
 /** vercel.json keys that configure routing or scheduling only. Any other key (build, install or ignore commands, builders) is refused. */
 export const ALLOWED_VERCEL_KEYS = ["$schema", "regions", "git", "crons", "headers", "redirects", "rewrites", "cleanUrls", "trailingSlash"];
 
 /** Guard 3: the ref's build and migration configuration is exactly the supported one. */
-export function evaluateRefBuildConfig(packageJson: string | null, vercelJson: string | null): Verdict {
+export function evaluateRefBuildConfig(packageJson: string | null, vercelJson: string | null, rootEntries: string[] = []): Verdict {
   const problems: string[] = [];
   let scripts: Record<string, unknown> = {};
   try {
@@ -155,6 +157,12 @@ export function evaluateRefBuildConfig(packageJson: string | null, vercelJson: s
   }
   for (const hook of FORBIDDEN_HOOKS) {
     if (hook in scripts) problems.push(`package.json defines the "${hook}" hook`);
+  }
+  // Vercel also reads its project configuration from these files, and any of
+  // them can override the build command. Only vercel.json is checked, so the
+  // others may not exist.
+  for (const name of rootEntries) {
+    if (OTHER_VERCEL_CONFIG.test(name)) problems.push(`the ref has ${name}; only vercel.json may configure Vercel`);
   }
   if (vercelJson !== null) {
     let config: unknown;
@@ -189,6 +197,10 @@ export function evaluateProjectBuildSettings(project: unknown): Verdict {
   if (!empty(p.installCommand)) problems.push(`it sets an install command (${JSON.stringify(p.installCommand)})`);
   if (!empty(p.commandForIgnoringBuildStep)) problems.push("it sets an ignored build step command");
   if (!empty(p.rootDirectory)) problems.push(`it sets a root directory (${JSON.stringify(p.rootDirectory)})`);
+  // Any other preset can publish a static folder instead of the Next.js app,
+  // which would reach READY, migrate and take traffic before the smoke test.
+  if (p.framework !== "nextjs") problems.push(`its framework preset is ${JSON.stringify(p.framework ?? null)}, expected "nextjs"`);
+  if (!empty(p.outputDirectory)) problems.push(`it sets an output directory (${JSON.stringify(p.outputDirectory)})`);
   return problems.length
     ? { ok: false, message: `the Vercel project is not set up for build-then-migrate: ${problems.join("; ")}. See cutover step 6.` }
     : { ok: true, message: "the Vercel project builds with the cutover command" };
@@ -841,7 +853,8 @@ const commands: Record<string, Command> = {
     const packageJson = readFileAt(sha, "package.json", cwd());
     const verdict = evaluateRebuild(packageJson);
     if (!verdict.ok) throw new Error(verdict.message);
-    const config = evaluateRefBuildConfig(packageJson, readFileAt(sha, "vercel.json", cwd()));
+    const rootEntries = git(["ls-tree", "-z", "--name-only", sha], cwd()).split("\0").filter(Boolean);
+    const config = evaluateRefBuildConfig(packageJson, readFileAt(sha, "vercel.json", cwd()), rootEntries);
     if (!config.ok) throw new Error(config.message);
     recordGuard("3 rebuildable", "pass");
   },

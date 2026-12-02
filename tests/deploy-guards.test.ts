@@ -365,8 +365,23 @@ describe("promotion gates", () => {
       expect(evaluateRefBuildConfig(pkg(supported), "[]").ok).toBe(false);
     });
 
+    it("refuses any other Vercel configuration file, which could override the build command", () => {
+      const root = ["package.json", "vercel.json", "next.config.ts", "vercel-cli-notes.md", "db"];
+      expect(evaluateRefBuildConfig(pkg(supported), vercelJson, root).ok).toBe(true);
+      for (const file of ["vercel.ts", "vercel.mts", "vercel.js", "vercel.toml", "Vercel.TOML", "now.json"]) {
+        const verdict = evaluateRefBuildConfig(pkg(supported), null, [...root.filter((n) => n !== "vercel.json"), file]);
+        expect(verdict.ok).toBe(false);
+        expect(verdict.message).toContain(`the ref has ${file}`);
+      }
+    });
+
     it("requires the project to build with exactly the cutover command and run nothing else", () => {
-      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, installCommand: null, rootDirectory: null })).toMatchObject({ ok: true });
+      const good = { buildCommand: CUTOVER_BUILD_COMMAND, framework: "nextjs", installCommand: null, rootDirectory: null, outputDirectory: null };
+      expect(evaluateProjectBuildSettings(good)).toMatchObject({ ok: true });
+      // The "Other" preset, or a custom output folder, can publish static files instead of the app.
+      expect(evaluateProjectBuildSettings({ ...good, framework: null }).message).toContain('framework preset is null, expected "nextjs"');
+      expect(evaluateProjectBuildSettings({ ...good, framework: "vite" }).ok).toBe(false);
+      expect(evaluateProjectBuildSettings({ ...good, outputDirectory: "public" }).message).toContain("output directory");
       // Today's pre-cutover command: production dispatch stays closed until cutover changes it,
       // whatever the ref's own vercel.json says.
       const today = evaluateProjectBuildSettings({ buildCommand: "npm run db:migrate && npm run db:apply-artwork && npm run build" });
@@ -374,9 +389,9 @@ describe("promotion gates", () => {
       expect(today.message).toContain("build command");
       expect(evaluateProjectBuildSettings({ buildCommand: null }).ok).toBe(false);
       expect(evaluateProjectBuildSettings({ buildCommand: "npm run build" }).ok).toBe(false);
-      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, installCommand: "npm i && npm run db:migrate" }).message).toContain("install command");
-      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, commandForIgnoringBuildStep: "npm run db:migrate" }).message).toContain("ignored build step");
-      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, rootDirectory: "apps/web" }).message).toContain("root directory");
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, framework: "nextjs", installCommand: "npm i && npm run db:migrate" }).message).toContain("install command");
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, framework: "nextjs", commandForIgnoringBuildStep: "npm run db:migrate" }).message).toContain("ignored build step");
+      expect(evaluateProjectBuildSettings({ buildCommand: CUTOVER_BUILD_COMMAND, framework: "nextjs", rootDirectory: "apps/web" }).message).toContain("root directory");
       expect(evaluateProjectBuildSettings(null).ok).toBe(false);
     });
   });
@@ -528,6 +543,8 @@ describe("commands, run as the workflow runs them", () => {
   const psql = path.join(dir, "psql");
   const vercel = path.join(dir, "vercel");
   let repoSha = "";
+  let wrapperSha = "";
+  let tomlSha = "";
 
   type Route = { match: string; status?: number; body?: unknown };
 
@@ -563,6 +580,20 @@ describe("commands, run as the workflow runs them", () => {
     git("add", ".");
     git("commit", "-q", "-m", "one");
     repoSha = git("rev-parse", "HEAD");
+    // A ref whose build wraps another script.
+    const pkg = JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    pkg.scripts.build = "npm run prepare-release && next build";
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify(pkg));
+    git("commit", "-q", "-a", "-m", "wrapper");
+    wrapperSha = git("rev-parse", "HEAD");
+    // A ref that moves the Vercel configuration into vercel.toml.
+    git("reset", "-q", "--hard", repoSha);
+    git("rm", "-q", "vercel.json");
+    writeFileSync(path.join(repo, "vercel.toml"), 'buildCommand = "npm run db:migrate && npm run build"\n');
+    git("add", ".");
+    git("commit", "-q", "-m", "toml");
+    tomlSha = git("rev-parse", "HEAD");
+    git("reset", "-q", "--hard", repoSha);
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -642,6 +673,20 @@ describe("commands, run as the workflow runs them", () => {
     expect(r.vercelCalls).toEqual([]);
   });
 
+  it("guard-rebuild refuses a wrapped build script or a vercel.toml before any call", () => {
+    const wrapped = runCommand("guard-rebuild", { sha: wrapperSha });
+    expect(wrapped.status).toBe(1);
+    expect(wrapped.out).toContain('script "build"');
+    const toml = runCommand("guard-rebuild", { sha: tomlSha });
+    expect(toml.status).toBe(1);
+    expect(toml.out).toContain("the ref has vercel.toml");
+    for (const r of [wrapped, toml]) {
+      expect(r.state.guards ?? {}).not.toHaveProperty("3 rebuildable");
+      expect(r.calls).toEqual([]);
+      expect(r.vercelCalls).toEqual([]);
+    }
+  });
+
   it("deploy builds without moving the domain and records the staged production build", () => {
     const routes: Route[] = [
       { match: "/v13/deployments/staged.example", body: { id: "dpl_2", url: "staged.example", readyState: "READY", target: "production", projectId: "prj_1", meta: { gitSha: SHA } } },
@@ -704,7 +749,7 @@ describe("commands, run as the workflow runs them", () => {
 
   describe("guard-schema against Vercel responses", () => {
     const domainRecord = { name: "example.org", projectId: "prj_1", verified: true, redirect: null, gitBranch: null };
-    const goodProject = { ssoProtection: { deploymentType: "all_except_custom_domains" }, buildCommand: CUTOVER_BUILD_COMMAND, installCommand: null };
+    const goodProject = { ssoProtection: { deploymentType: "all_except_custom_domains" }, buildCommand: CUTOVER_BUILD_COMMAND, framework: "nextjs", installCommand: null, outputDirectory: null };
     const routes = (over: { serving?: Route; domain?: Route; project?: Route } = {}): Route[] => [
       over.serving ?? { match: "/v13/deployments/example.org", status: 404 },
       over.domain ?? { match: "/v9/projects/prj_1/domains/example.org", body: domainRecord },
