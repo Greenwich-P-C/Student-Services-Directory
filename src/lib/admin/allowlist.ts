@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parse } from "csv-parse/sync";
 import type pg from "pg";
 import { withTransaction, type Queryable } from "@/lib/db/pool";
@@ -81,6 +82,23 @@ export function parseAllowlistCsv(csv: string, emailColumn?: string): ParsedAllo
   };
 }
 
+/** Deterministic digest of the current allowlist hashes, used to detect stale preview confirmations. */
+export function computeAllowlistFingerprint(hashes: Iterable<string>): string {
+  const sorted = [...hashes].sort();
+  const digest = createHash("sha256");
+  digest.update(`${sorted.length}\0`);
+  for (const hex of sorted) {
+    digest.update(hex);
+    digest.update("\n");
+  }
+  return digest.digest("hex");
+}
+
+export async function allowlistFingerprint(db: Queryable): Promise<string> {
+  const { rows } = await db.query<{ email_hash: Buffer }>("SELECT email_hash FROM allowlist_emails");
+  return computeAllowlistFingerprint(rows.map((r) => r.email_hash.toString("hex")));
+}
+
 /**
  * There is one list of current parents (owner decision, 2026-11-30). An
  * upload replaces it: emails missing from the file come off the list, and
@@ -89,6 +107,7 @@ export function parseAllowlistCsv(csv: string, emailColumn?: string): ParsedAllo
 export async function replaceAllowlist(
   db: pg.Pool,
   emails: string[],
+  expectedFingerprint?: string,
 ): Promise<{ added: number; removed: number; total: number }> {
   const clean = [...new Set(emails.map((e) => normalizeEmail(e)).filter((e): e is string => !!e))];
   if (clean.length === 0) throw new AppError("bad_request", "The list has no valid email addresses.");
@@ -96,6 +115,15 @@ export async function replaceAllowlist(
   return withTransaction(db, async (client) => {
     // One change to the list at a time, so an upload commits exactly the file.
     await client.query("SELECT pg_advisory_xact_lock($1)", [LIST_LOCK]);
+    if (expectedFingerprint) {
+      const currentFingerprint = await allowlistFingerprint(client);
+      if (currentFingerprint !== expectedFingerprint) {
+        throw new AppError(
+          "conflict",
+          "The parent list changed after this preview was created. Run Preview again before replacing the list.",
+        );
+      }
+    }
     const removed = await client.query("DELETE FROM allowlist_emails WHERE NOT (email_hash = ANY($1::bytea[]))", [
       hashes,
     ]);

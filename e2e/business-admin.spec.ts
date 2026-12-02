@@ -286,9 +286,8 @@ test("admin categories and admin list", async ({ browser }, testInfo) => {
   await capture(admin.page, testInfo, "16-admin-categories", "Admin categories: add, rename, remove or archive");
   await admin.page.getByRole("button", { name: `Remove ${category}` }).click();
   await expect(admin.page.getByRole("status")).toContainText("Category deleted");
-  // A category in use is refused.
-  await admin.page.getByRole("button", { name: "Remove Sport" }).click();
-  await expect(admin.page.locator(".flash-error")).toContainText("Listings still use this category");
+  // A category in use can't be removed.
+  await expect(admin.page.getByRole("button", { name: "Remove Sport" })).toBeDisabled();
 
   await admin.page.goto("/admin/admins");
   await expect(admin.page.getByText("You", { exact: true })).toBeVisible();

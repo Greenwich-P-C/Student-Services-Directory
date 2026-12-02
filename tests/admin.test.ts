@@ -15,6 +15,7 @@ import { addAdmin, listAdmins, removeAdmin } from "@/lib/admin/admins";
 import {
   addAllowlistEmail,
   allowlistCount,
+  allowlistFingerprint,
   parseAllowlistCsv,
   removeAllowlistEmail,
   replaceAllowlist,
@@ -407,5 +408,27 @@ describe("allowlist CSV import", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("refuses a stale allowlist replacement when the list changed after preview", async () => {
+    await replaceAllowlist(db.pool, ["parent.one@example.test"]);
+    const previewFingerprint = await allowlistFingerprint(db.pool);
+
+    // Another admin adds a parent before the first admin confirms their preview.
+    await addAllowlistEmail(db.pool, "late.joiner@example.test");
+
+    await expect(replaceAllowlist(db.pool, ["parent.one@example.test"], previewFingerprint)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    // The newly added parent is still on the list.
+    expect(await allowlistCount(db.pool)).toBe(2);
+
+    // Re-previewing picks up the current fingerprint and succeeds.
+    const freshFingerprint = await allowlistFingerprint(db.pool);
+    expect(await replaceAllowlist(db.pool, ["parent.one@example.test"], freshFingerprint)).toEqual({
+      added: 0,
+      removed: 1,
+      total: 1,
+    });
   });
 });
