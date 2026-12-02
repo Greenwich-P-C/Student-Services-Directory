@@ -39,6 +39,29 @@ updates:
           - minor
           - patch
 
+  # The Vercel CLI that .github/workflows/deploy.yml runs, pinned by its own
+  # lockfile. Every update type in one PR; rehearse before the next production
+  # dispatch (README.md, "Deploy with Vercel").
+  - package-ecosystem: npm
+    directory: /scripts/deploy/vercel-cli
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Australia/Sydney
+    open-pull-requests-limit: 1
+    # The CLI ships several releases a week; wait a week before proposing one.
+    cooldown:
+      default-days: 7
+    groups:
+      vercel-cli:
+        patterns:
+          - "*"
+        update-types:
+          - major
+          - minor
+          - patch
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
