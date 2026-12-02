@@ -14,7 +14,7 @@ export const POST = route(async (request: Request) => {
   const db = getDb();
   const admin = await requireAdmin(db, request.headers);
   const body = (await readJson(request)) as { email?: unknown; phone?: unknown };
-  return json({ ok: true, email: await addAdmin(db, admin.adminEmail, body.email, body.phone) }, { status: 201 });
+  return json({ ok: true, email: await addAdmin(db, adminCaller(admin), body.email, body.phone) }, { status: 201 });
 });
 
 /** Body: { email } */

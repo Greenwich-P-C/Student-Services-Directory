@@ -279,7 +279,7 @@ describe("categories and admins", () => {
 
   it("adds and removes admins, lowercased, and an admin can't remove themselves", async () => {
     await makeAdmin(db.pool);
-    await addAdmin(db.pool, ADMIN, "Second.Admin@Example.TEST");
+    await addAdmin(db.pool, { email: ADMIN }, "Second.Admin@Example.TEST");
     expect((await listAdmins(db.pool)).map((a) => a.email)).toEqual(["admin@example.test", "second.admin@example.test"]);
     await expect(removeAdmin(db.pool, { email: ADMIN }, ADMIN)).rejects.toMatchObject({ code: "conflict" });
     await removeAdmin(db.pool, { email: ADMIN }, "second.admin@example.test");

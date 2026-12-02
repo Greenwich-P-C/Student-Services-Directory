@@ -37,17 +37,42 @@ function isTakenNumber(error: unknown): boolean {
 
 const TAKEN_NUMBER = "That WhatsApp number already belongs to another admin.";
 
+/** Who is asking for an admin-list change, as re-checked under its locks. */
+export interface AdminCaller {
+  email: string;
+  /** Set for a WhatsApp sign-in: the number and its code's proof sequence value. */
+  phone?: { hash: Buffer; proofSeq: number } | null;
+}
+
 /**
- * Run a write that sets an admin's number. It takes its place in the proof
- * sequence while no sign-in code can be issued: a code issued before it gets
- * a smaller value, and one issued after it a larger one, even across servers
- * and concurrent requests (see migration 0014).
+ * Run a change to the admin list. Every change takes the same two locks in
+ * the same order, so changes run one at a time and can't deadlock:
+ *
+ * - `whatsapp_sign_ins` first, so a number set here takes its place in the
+ *   proof sequence while no sign-in code can be issued: a code issued before
+ *   it gets a smaller value, and one issued after it a larger one, even
+ *   across servers and concurrent requests (see migration 0014);
+ * - then `admins`, where the caller is checked again: a change that waited
+ *   behind another, such as one removing the caller or their number, runs
+ *   only if the caller is still an admin by the same sign-in.
  */
-async function withProofOrder<T>(db: pg.Pool, write: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+async function withAdminChange<T>(
+  db: pg.Pool,
+  by: AdminCaller,
+  change: (client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
   try {
     return await withTransaction(db, async (client) => {
       await client.query("LOCK TABLE whatsapp_sign_ins IN SHARE ROW EXCLUSIVE MODE");
-      return write(client);
+      await client.query("LOCK TABLE admins IN SHARE ROW EXCLUSIVE MODE");
+      const { rows } = await client.query(
+        `SELECT 1 FROM admins
+          WHERE email = $1
+            AND ($2::bytea IS NULL OR (phone_hash = $2::bytea AND phone_set_seq < $3::bigint))`,
+        [by.email, by.phone?.hash ?? null, by.phone?.proofSeq ?? null],
+      );
+      if (rows.length === 0) throw new AppError("forbidden", "Admins only.");
+      return change(client);
     });
   } catch (error) {
     if (isTakenNumber(error)) throw new AppError("conflict", TAKEN_NUMBER);
@@ -61,11 +86,11 @@ async function withProofOrder<T>(db: pg.Pool, write: (client: pg.PoolClient) => 
  * number fills in a missing one. A different number from the one they have is
  * refused: Change WhatsApp replaces a number.
  */
-export async function addAdmin(db: pg.Pool, byEmail: string, rawEmail: unknown, rawPhone?: unknown): Promise<string> {
+export async function addAdmin(db: pg.Pool, by: AdminCaller, rawEmail: unknown, rawPhone?: unknown): Promise<string> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
   const phoneHash = optionalPhoneHash(rawPhone);
-  const kept = await withProofOrder(db, async (client) => {
+  const kept = await withAdminChange(db, by, async (client) => {
     const { rows } = await client.query<{ phone_hash: Buffer | null }>(
       `INSERT INTO admins (email, added_by, phone_hash, phone_set_seq)
        VALUES ($1, $2, $3::bytea, CASE WHEN $3::bytea IS NULL THEN NULL ELSE nextval('whatsapp_proof_seq') END)
@@ -73,7 +98,7 @@ export async function addAdmin(db: pg.Pool, byEmail: string, rawEmail: unknown, 
          SET phone_hash = COALESCE(admins.phone_hash, EXCLUDED.phone_hash),
              phone_set_seq = COALESCE(admins.phone_set_seq, EXCLUDED.phone_set_seq)
        RETURNING phone_hash`,
-      [email, byEmail, phoneHash],
+      [email, by.email, phoneHash],
     );
     return rows[0]?.phone_hash ?? null;
   });
@@ -92,12 +117,12 @@ export async function addAdmin(db: pg.Pool, byEmail: string, rawEmail: unknown, 
  * sessions on the old number, and earlier sessions on the new one, don't.
  * Saving the same number again changes nothing.
  */
-export async function setAdminPhone(db: pg.Pool, rawEmail: unknown, rawPhone: unknown): Promise<void> {
+export async function setAdminPhone(db: pg.Pool, by: AdminCaller, rawEmail: unknown, rawPhone: unknown): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
   const phoneHash = optionalPhoneHash(rawPhone);
   if (!phoneHash) throw new AppError("bad_request", INVALID_PHONE);
-  const rowCount = await withProofOrder(db, async (client) => {
+  const rowCount = await withAdminChange(db, by, async (client) => {
     const result = await client.query(
       `UPDATE admins
           SET phone_set_seq = CASE WHEN phone_hash IS DISTINCT FROM $1::bytea
@@ -112,44 +137,33 @@ export async function setAdminPhone(db: pg.Pool, rawEmail: unknown, rawPhone: un
 }
 
 /** Stop an admin signing in with WhatsApp. Their email link still works. */
-export async function clearAdminPhone(db: Queryable, rawEmail: unknown): Promise<void> {
+export async function clearAdminPhone(db: pg.Pool, by: AdminCaller, rawEmail: unknown): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
-  const { rowCount } = await db.query("UPDATE admins SET phone_hash = NULL, phone_set_seq = NULL WHERE email = $1", [
-    email,
-  ]);
+  const rowCount = await withAdminChange(db, by, async (client) => {
+    const result = await client.query("UPDATE admins SET phone_hash = NULL, phone_set_seq = NULL WHERE email = $1", [
+      email,
+    ]);
+    return result.rowCount;
+  });
   if (!rowCount) throw new AppError("not_found", "That email isn't an admin.");
 }
 
-/** Who is asking for an admin-list change, as re-checked under its lock. */
-export interface AdminCaller {
-  email: string;
-  /** Set for a WhatsApp sign-in: the number and its code's proof sequence value. */
-  phone?: { hash: Buffer; proofSeq: number } | null;
-}
-
 /**
- * Remove an admin. Admins can't remove themselves, and removals run one at a
- * time with the remover re-checked inside the lock, so two admins removing
- * each other can't leave the list empty. A remover signed in with WhatsApp
- * must still hold that number's admin rights at that moment.
+ * Remove an admin. Admins can't remove themselves, and admin-list changes
+ * run one at a time with the caller re-checked under the locks, so two
+ * admins removing each other can't leave the list empty. A remover signed in
+ * with WhatsApp must still hold that number's admin rights at that moment.
  */
 export async function removeAdmin(db: pg.Pool, by: AdminCaller, rawEmail: unknown): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new AppError("bad_request", "Enter a valid email address.");
   if (email === by.email) throw new AppError("conflict", "You can't remove yourself as an admin.");
-  await withTransaction(db, async (client) => {
-    await client.query("LOCK TABLE admins IN SHARE ROW EXCLUSIVE MODE");
-    const { rows } = await client.query(
-      `SELECT 1 FROM admins
-        WHERE email = $1
-          AND ($2::bytea IS NULL OR (phone_hash = $2::bytea AND phone_set_seq < $3::bigint))`,
-      [by.email, by.phone?.hash ?? null, by.phone?.proofSeq ?? null],
-    );
-    if (rows.length === 0) throw new AppError("forbidden", "Admins only.");
-    const { rowCount } = await client.query("DELETE FROM admins WHERE email = $1", [email]);
-    if (!rowCount) throw new AppError("not_found", "That email isn't an admin.");
+  const rowCount = await withAdminChange(db, by, async (client) => {
+    const result = await client.query("DELETE FROM admins WHERE email = $1", [email]);
+    return result.rowCount;
   });
+  if (!rowCount) throw new AppError("not_found", "That email isn't an admin.");
 }
 
 /** The caller of an admin-list change, from the signed-in admin. */

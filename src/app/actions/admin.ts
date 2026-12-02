@@ -342,7 +342,7 @@ export async function deleteCategoryAction(form: FormData) {
 export async function addAdminAction(form: FormData) {
   const { db, viewer } = await requireAdminAction();
   await attempt("/admin/admins", "Admin added.", () =>
-    addAdmin(db, viewer.adminEmail, formString(form, "email"), formString(form, "phone")),
+    addAdmin(db, adminCaller(viewer), formString(form, "email"), formString(form, "phone")),
   );
 }
 
@@ -354,16 +354,16 @@ export async function removeAdminAction(form: FormData) {
 }
 
 export async function setAdminPhoneAction(form: FormData) {
-  const { db } = await requireAdminAction();
+  const { db, viewer } = await requireAdminAction();
   await attempt("/admin/admins", "WhatsApp number saved. It works for WhatsApp sign-ins from now on.", () =>
-    setAdminPhone(db, formString(form, "email"), formString(form, "phone")),
+    setAdminPhone(db, adminCaller(viewer), formString(form, "email"), formString(form, "phone")),
   );
 }
 
 export async function clearAdminPhoneAction(form: FormData) {
-  const { db } = await requireAdminAction();
+  const { db, viewer } = await requireAdminAction();
   await attempt("/admin/admins", "WhatsApp number removed. That admin can still sign in by email.", () =>
-    clearAdminPhone(db, formString(form, "email")),
+    clearAdminPhone(db, adminCaller(viewer), formString(form, "email")),
   );
 }
 

@@ -28,6 +28,9 @@ export function AutoSubmit({ claimKey }: { claimKey: string }) {
     sent.current = true;
     const form = ref.current?.closest("form");
     if (!form) return;
+    // The page is starting (or waiting for) a code by itself: a press of the
+    // form's own button would only start a second one.
+    for (const button of form.querySelectorAll<HTMLButtonElement>("button[type=submit]")) button.disabled = true;
     let claimedElsewhere = false;
     try {
       // Each tab waits at most MAX_WAITS times, however the claim changes.

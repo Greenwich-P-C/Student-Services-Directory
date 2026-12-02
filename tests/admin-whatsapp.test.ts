@@ -30,6 +30,8 @@ const db = setupTestDb();
 const [ADMIN_PHONE, OTHER_PHONE, PARENT_PHONE] = FICTIONAL_MOBILES;
 const SECOND = "second@example.test";
 const CALLER = "203.0.113.9";
+/** Admin-list changes in these tests are made by the email admin. */
+const BY = { email: ADMIN };
 
 // Order matters here, not clock time: a session made by `phoneCookieFor` (or
 // a code issued by `startWhatsAppSignIn`) counts as after every admin number
@@ -53,7 +55,7 @@ async function whatsAppSignIn(phone: string): Promise<string> {
 describe("admin WhatsApp numbers", () => {
   it("stores only the keyed hash of an admin's number", async () => {
     await makeAdmin(db.pool);
-    await setAdminPhone(db.pool, ADMIN, "0491 570 006");
+    await setAdminPhone(db.pool, BY, ADMIN, "0491 570 006");
     const { rows } = await db.pool.query<{ phone_hash: Buffer }>("SELECT phone_hash FROM admins WHERE email = $1", [ADMIN]);
     expect(rows[0]!.phone_hash.equals(hashPhone(ADMIN_PHONE!))).toBe(true);
     const { rows: text } = await db.pool.query("SELECT * FROM admins WHERE admins::text LIKE '%491570006%'");
@@ -64,16 +66,16 @@ describe("admin WhatsApp numbers", () => {
   it("refuses a bad number, an unknown admin and a number another admin has", async () => {
     await makeAdmin(db.pool);
     await makeAdmin(db.pool, SECOND);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
-    await expect(setAdminPhone(db.pool, ADMIN, "12345")).rejects.toMatchObject({ code: "bad_request" });
-    await expect(setAdminPhone(db.pool, ADMIN, "")).rejects.toMatchObject({ code: "bad_request" });
-    await expect(setAdminPhone(db.pool, "nobody@example.test", OTHER_PHONE)).rejects.toMatchObject({ code: "not_found" });
-    await expect(setAdminPhone(db.pool, SECOND, ADMIN_PHONE)).rejects.toMatchObject({
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
+    await expect(setAdminPhone(db.pool, BY, ADMIN, "12345")).rejects.toMatchObject({ code: "bad_request" });
+    await expect(setAdminPhone(db.pool, BY, ADMIN, "")).rejects.toMatchObject({ code: "bad_request" });
+    await expect(setAdminPhone(db.pool, BY, "nobody@example.test", OTHER_PHONE)).rejects.toMatchObject({ code: "not_found" });
+    await expect(setAdminPhone(db.pool, BY, SECOND, ADMIN_PHONE)).rejects.toMatchObject({
       code: "conflict",
       message: "That WhatsApp number already belongs to another admin.",
     });
-    await expect(addAdmin(db.pool, ADMIN, "third@example.test", ADMIN_PHONE)).rejects.toMatchObject({ code: "conflict" });
-    await expect(clearAdminPhone(db.pool, "nobody@example.test")).rejects.toMatchObject({ code: "not_found" });
+    await expect(addAdmin(db.pool, BY, "third@example.test", ADMIN_PHONE)).rejects.toMatchObject({ code: "conflict" });
+    await expect(clearAdminPhone(db.pool, BY, "nobody@example.test")).rejects.toMatchObject({ code: "not_found" });
     // The number and its sequence value are set and cleared together.
     await expect(db.pool.query("UPDATE admins SET phone_set_seq = NULL WHERE email = $1", [ADMIN])).rejects.toThrow(
       /admins_phone_set_together/,
@@ -82,17 +84,17 @@ describe("admin WhatsApp numbers", () => {
 
   it("adds an admin with or without a number, fills in a missing number, and refuses a different one", async () => {
     await makeAdmin(db.pool);
-    await addAdmin(db.pool, ADMIN, SECOND, OTHER_PHONE);
-    await addAdmin(db.pool, ADMIN, "third@example.test", "  ");
+    await addAdmin(db.pool, BY, SECOND, OTHER_PHONE);
+    await addAdmin(db.pool, BY, "third@example.test", "  ");
     const early = await phoneCookieFor(db.pool, OTHER_PHONE!);
     // Adding an existing admin again: the same number is fine, a different one is refused and changes nothing.
-    await addAdmin(db.pool, ADMIN, SECOND, OTHER_PHONE);
-    await expect(addAdmin(db.pool, ADMIN, SECOND, PARENT_PHONE)).rejects.toMatchObject({
+    await addAdmin(db.pool, BY, SECOND, OTHER_PHONE);
+    await expect(addAdmin(db.pool, BY, SECOND, PARENT_PHONE)).rejects.toMatchObject({
       code: "conflict",
       message: expect.stringContaining("Use Change WhatsApp"),
     });
     // A missing number is filled in.
-    await addAdmin(db.pool, ADMIN, "third@example.test", PARENT_PHONE);
+    await addAdmin(db.pool, BY, "third@example.test", PARENT_PHONE);
     expect(await listAdmins(db.pool)).toEqual([
       { email: ADMIN, addedBy: null, hasWhatsApp: false },
       { email: SECOND, addedBy: ADMIN, hasWhatsApp: true },
@@ -107,7 +109,7 @@ describe("admin WhatsApp numbers", () => {
 describe("an admin signed in with WhatsApp", () => {
   it("is an admin acting as their admin email, with no email or business of their own", async () => {
     await makeAdmin(db.pool);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     const cookie = await whatsAppSignIn(ADMIN_PHONE!);
     expect(await getViewer(db.pool, new Headers({ cookie }))).toMatchObject({
       email: null,
@@ -147,7 +149,7 @@ describe("an admin signed in with WhatsApp", () => {
 
   it("can also like when the same number is on the parent list", async () => {
     await makeAdmin(db.pool);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     await addAllowlistPhone(db.pool, ADMIN_PHONE);
     const viewer = await viewerFor(await phoneCookieFor(db.pool, ADMIN_PHONE!));
     expect(viewer).toMatchObject({ isAdmin: true, isApprovedParent: true });
@@ -158,12 +160,12 @@ describe("an admin signed in with WhatsApp", () => {
     await addAllowlistPhone(db.pool, ADMIN_PHONE);
     // A parent session for the number, e.g. on a shared family tablet.
     const earlier = await phoneCookieFor(db.pool, ADMIN_PHONE!);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     expect(await viewerFor(earlier)).toMatchObject({ isAdmin: false, adminEmail: null, isApprovedParent: true });
     expect((await listAdminsRoute(request("GET", "/api/admin/admins", { cookie: earlier }))).status).toBe(403);
     // Saving the same number again doesn't reset it.
     const later = await phoneCookieFor(db.pool, ADMIN_PHONE!);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     expect((await viewerFor(later))?.isAdmin).toBe(true);
   });
 
@@ -172,7 +174,7 @@ describe("an admin signed in with WhatsApp", () => {
     // The code is issued and sent before the number becomes an admin's...
     const before = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: before.code, sentAt: NOW }, NOW);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     // ...and collected afterwards, e.g. by a tablet that was offline.
     const late = await collectWhatsAppSignIn(db.pool, before.cookie, NOW);
     if (late.status !== "signed-in") throw new Error("expected a session");
@@ -196,7 +198,7 @@ describe("an admin signed in with WhatsApp", () => {
         [randomBytes(32), randomBytes(32), randomBytes(32), NOW],
       );
       issuedSeq = rows[0]!.proof_seq;
-      const setting = setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+      const setting = setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
       await new Promise((resolve) => setTimeout(resolve, 100));
       await issuing.query("COMMIT");
       await setting;
@@ -211,7 +213,7 @@ describe("an admin signed in with WhatsApp", () => {
 
   it("never treats a phone session without a proof value as an admin's", async () => {
     await makeAdmin(db.pool);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     // As the previous build creates them: no phone_proof_seq.
     const { secret } = await createPhoneSession(db.pool, hashPhone(ADMIN_PHONE!), NOW);
     expect(await viewerFor(`${SESSION_COOKIE}=${secret}`)).toMatchObject({ isAdmin: false, phoneProofSeq: null });
@@ -220,27 +222,27 @@ describe("an admin signed in with WhatsApp", () => {
   it("loses admin rights when the number is changed, cleared and set again, moved, or the admin is removed", async () => {
     await makeAdmin(db.pool);
     await makeAdmin(db.pool, SECOND);
-    await setAdminPhone(db.pool, SECOND, OTHER_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, OTHER_PHONE);
     const first = await phoneCookieFor(db.pool, OTHER_PHONE!);
     expect((await viewerFor(first))?.adminEmail).toBe(SECOND);
 
     // Changed: the old number's session is no longer an admin.
-    await setAdminPhone(db.pool, SECOND, PARENT_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, PARENT_PHONE);
     expect(await viewerFor(first)).toMatchObject({ isAdmin: false, adminEmail: null });
 
     // Cleared and set again: sessions from before stay ordinary.
     const second = await phoneCookieFor(db.pool, PARENT_PHONE!);
     expect((await viewerFor(second))?.isAdmin).toBe(true);
-    await clearAdminPhone(db.pool, SECOND);
+    await clearAdminPhone(db.pool, BY, SECOND);
     expect((await viewerFor(second))?.isAdmin).toBe(false);
-    await setAdminPhone(db.pool, SECOND, PARENT_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, PARENT_PHONE);
     expect((await viewerFor(second))?.isAdmin).toBe(false);
 
     // Moved to another admin: a session from the old holder's time doesn't act as the new one.
     const holder = await phoneCookieFor(db.pool, PARENT_PHONE!);
     expect((await viewerFor(holder))?.adminEmail).toBe(SECOND);
-    await clearAdminPhone(db.pool, SECOND);
-    await setAdminPhone(db.pool, ADMIN, PARENT_PHONE);
+    await clearAdminPhone(db.pool, BY, SECOND);
+    await setAdminPhone(db.pool, BY, ADMIN, PARENT_PHONE);
     expect(await viewerFor(holder)).toMatchObject({ isAdmin: false, adminEmail: null });
     expect((await viewerFor(await phoneCookieFor(db.pool, PARENT_PHONE!)))?.adminEmail).toBe(ADMIN);
 
@@ -248,7 +250,7 @@ describe("an admin signed in with WhatsApp", () => {
     expect((await viewerFor(await cookieFor(db.pool, SECOND, NOW)))?.isAdmin).toBe(true);
 
     // Removed from the list.
-    await setAdminPhone(db.pool, SECOND, OTHER_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, OTHER_PHONE);
     const last = await phoneCookieFor(db.pool, OTHER_PHONE!);
     await db.pool.query("DELETE FROM admins WHERE email = $1", [SECOND]);
     expect((await viewerFor(last))?.isAdmin).toBe(false);
@@ -257,11 +259,11 @@ describe("an admin signed in with WhatsApp", () => {
   it("can't remove an admin once its own number was changed, even after passing the first check", async () => {
     await makeAdmin(db.pool);
     await makeAdmin(db.pool, SECOND);
-    await setAdminPhone(db.pool, SECOND, OTHER_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, OTHER_PHONE);
     const viewer = await viewerFor(await phoneCookieFor(db.pool, OTHER_PHONE!));
     if (!isAdminViewer(viewer)) throw new Error("expected an admin");
     // The number changes between the request's check and the removal.
-    await setAdminPhone(db.pool, SECOND, PARENT_PHONE);
+    await setAdminPhone(db.pool, BY, SECOND, PARENT_PHONE);
     await expect(removeAdmin(db.pool, adminCaller(viewer), ADMIN)).rejects.toMatchObject({ code: "forbidden" });
     expect(await listAdmins(db.pool)).toHaveLength(2);
     // A caller whose number still holds can remove.
@@ -271,10 +273,34 @@ describe("an admin signed in with WhatsApp", () => {
     expect((await listAdmins(db.pool)).map((a) => a.email)).toEqual([SECOND]);
   });
 
+  it("re-checks the caller of every admin-list change, not only removals", async () => {
+    await makeAdmin(db.pool);
+    await makeAdmin(db.pool, SECOND);
+    await setAdminPhone(db.pool, BY, SECOND, OTHER_PHONE);
+    const viewer = await viewerFor(await phoneCookieFor(db.pool, OTHER_PHONE!));
+    if (!isAdminViewer(viewer)) throw new Error("expected an admin");
+    const stale = adminCaller(viewer);
+    // Another admin clears this caller's number while its request is queued.
+    await clearAdminPhone(db.pool, BY, SECOND);
+    await expect(setAdminPhone(db.pool, stale, SECOND, OTHER_PHONE)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(addAdmin(db.pool, stale, "third@example.test", PARENT_PHONE)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(clearAdminPhone(db.pool, stale, ADMIN)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await listAdmins(db.pool)).toEqual([
+      { email: ADMIN, addedBy: null, hasWhatsApp: false },
+      { email: SECOND, addedBy: null, hasWhatsApp: false },
+    ]);
+    // A caller who isn't an admin at all is refused too.
+    await expect(addAdmin(db.pool, { email: "nobody@example.test" }, "x@example.test")).rejects.toMatchObject({
+      code: "forbidden",
+    });
+  });
+
   it("removes an admin through the API, re-checking a WhatsApp caller", async () => {
     await makeAdmin(db.pool);
     await makeAdmin(db.pool, SECOND);
-    await setAdminPhone(db.pool, ADMIN, ADMIN_PHONE);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
     const cookie = await phoneCookieFor(db.pool, ADMIN_PHONE!);
     const res = await removeAdminRoute(request("DELETE", "/api/admin/admins", { cookie, body: { email: SECOND } }));
     expect(res.status).toBe(200);
