@@ -173,6 +173,12 @@ h1, h2, h3, h4, .serif { font-family: var(--serif); letter-spacing: -0.015em; }
 }
 .pill-link:hover, .account button:hover { color: #ffffff; background: rgba(255, 255, 255, 0.18); border-color: #ffffff; }
 .account small { font-size: 12px; color: #dce8fc; }
+.masthead-provider-entry { display: none; }
+.app:has(.browse-toolbar[data-analytics-filter-count]) .masthead-provider-entry { display: inline-flex; }
+.provider-guide h2:first-child { margin-top: 0; }
+.provider-guide li { margin-block: 6px; }
+.provider-guide p:last-child { margin-bottom: 0; }
+.parent-sign-in-help { margin-top: 14px; }
 
 .page { padding: 18px 16px 28px; }
 .page-narrow { max-width: 780px; margin: 0 auto; }
@@ -842,6 +848,7 @@ input[type="file"]::file-selector-button:hover {
   padding-top: 10px;
   margin-top: auto;
 }
+.card-reaction { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-inline-start: auto; }
 .likes { display: inline-flex; gap: 3px; align-items: center; font-size: 13.5px; font-weight: 500; color: #2b3850; }
 .likes svg { flex: none; width: 17px; height: 17px; color: var(--rose); }
 .like {
@@ -1057,6 +1064,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
 }
 .holiday-entry + .holiday-entry { border-top: 1px solid var(--line); }
 .holiday-entry-text { display: grid; grid-template-columns: minmax(92px, 1fr) minmax(0, 3fr); align-items: start; gap: 6px; }
+.holiday-entry-text[data-summary-only] { display: block; }
 .holiday-entry-text a { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .holiday-entry-text small, .holiday-entry-date { display: block; color: var(--muted); font-size: 12px; }
 .holiday-entry-date { padding-top: 3px; font-weight: 700; }

@@ -44,7 +44,7 @@ test("measures public navigation, filters and provider clicks with sanitised GA4
 
   await page.getByRole("link", { name: "Thursday Bus Club", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter((args) => args[1] === "page_view")).toHaveLength(4);
-  const provider = page.getByRole("link", { name: "provider.example.test" });
+  const provider = page.getByRole("link", { name: "Visit provider" });
   await provider.click();
   await expect.poll(() => calls(page)).toContainEqual(["event", "provider_website_click", { listing_id: listingId }]);
   await provider.evaluate((link) => link.setAttribute("data-analytics-provider", ""));

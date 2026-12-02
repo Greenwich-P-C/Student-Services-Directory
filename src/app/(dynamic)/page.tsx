@@ -7,6 +7,7 @@ import { loadSchoolCalendar } from "@/lib/calendar/store";
 import { safeAppBaseUrl } from "@/lib/config";
 import { likedListingIds } from "@/lib/likes";
 import {
+  FILTER_FORM_BASELINE,
   filterListings,
   readSelection,
   SELECTION_KEYS,
@@ -44,13 +45,13 @@ export default async function BrowsePage({ searchParams }: { searchParams: Searc
   const { selection, error } = readSelection(params);
   const notice = typeof params.notice === "string" ? params.notice : undefined;
 
-  // Strip empty GET form parameters (e.g. category=&period=&day=thu) so shared URLs stay clean with or without JS.
+  // Canonicalise native GET submissions and old links with both a holiday period and a weekday.
   if (!error) {
     const hasEmptyFilterParam = SELECTION_KEYS.some((key) => {
       const raw = params[key];
       return raw === "" || (Array.isArray(raw) && raw.some((v) => v === ""));
     });
-    if (hasEmptyFilterParam) {
+    if (hasEmptyFilterParam || params[FILTER_FORM_BASELINE] !== undefined || (selection.period === "holidays" && params.day !== undefined)) {
       const clean = selectionHref(selection);
       if (notice) {
         const sep = clean.includes("?") ? "&" : "?";

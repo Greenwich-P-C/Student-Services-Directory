@@ -99,6 +99,7 @@ async function main() {
     "owner-b@example.test",
     listing("Tutoring", "Appointment Plain Tutor", {
       byAppointment: true,
+      website: "https://provider.example.test/",
       sessions: [session({ weekday: null, startTime: null, endTime: null, period: "both" })],
     }),
   );

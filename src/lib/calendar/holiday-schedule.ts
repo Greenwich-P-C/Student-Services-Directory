@@ -1,8 +1,7 @@
 import { sessionMatches, timeRange, type BrowseFilters } from "@/lib/listings/browse-params";
 import type { PublicListing } from "@/lib/listings/public";
-import { sampleCampSchedule } from "@/lib/listings/sample-camp-dates";
+import { campCalendarDetail, campCalendarEntries } from "./camp-entries";
 import { addDays, daysBetween, mondayOf, weekday, weekdayDateSpan } from "./dates";
-import { GOOSH_VACATION_CARE, gooshVacationCare, isGooshVacationCare } from "./goosh-vacation-care";
 import { DEFAULT_SCHOOL_CALENDAR, schoolDay, type SchoolHolidayBreak } from "./school-dates";
 
 interface HolidayEvent {
@@ -12,6 +11,7 @@ interface HolidayEvent {
   detail: string;
   start: string;
   end: string;
+  summaryOnly?: boolean;
 }
 
 function overlapsWeekday(start: string, end: string, day: number | undefined): boolean {
@@ -30,25 +30,15 @@ export function buildHolidaySchedule(breakDates: SchoolHolidayBreak, listings: P
     days.push({ date, pupilFree, publicHoliday, usualHolidaySession: Boolean(holiday && !publicHoliday && !pupilFree) });
   }
 
-  const goosh = listings.find(listing => isGooshVacationCare(listing.website));
-  const careDates = goosh
-    ? gooshVacationCare.filter(([date]) => date >= breakDates.start && date <= breakDates.end && overlapsWeekday(date, date, filters.weekday))
-    : [];
-  if (goosh) {
-    for (const [date, activity] of careDates) {
-      events.push({ key: `goosh:${date}`, source: { kind: "care", listingId: goosh.id, href: GOOSH_VACATION_CARE },
-        title: activity ? `GOOSH · ${activity}` : "GOOSH closed",
-        detail: activity ? "Vacation care, 7am–6pm" : "Australia Day", start: date, end: date });
-    }
-  }
-
   for (const listing of listings) {
     const before = events.length;
-    const add = (key: string, detail: string, first: string, last: string = first) => {
+    const activity = { kind: "activity", listingId: listing.id } as const;
+    const add = (key: string, detail: string, first: string, last: string = first,
+      source: HolidayEvent["source"] = activity, summaryOnly = false) => {
       const start = first < breakDates.start ? breakDates.start : first;
       const end = last > breakDates.end ? breakDates.end : last;
       if (start > end || !overlapsWeekday(start, end, filters.weekday)) return;
-      events.push({ key: `${listing.id}:${key}`, source: { kind: "activity", listingId: listing.id }, title: listing.name, detail, start, end });
+      events.push({ key: `${listing.id}:${key}`, source, title: listing.name, detail, start, end, summaryOnly });
     };
 
     const registration = listing.registration;
@@ -59,14 +49,15 @@ export function buildHolidaySchedule(breakDates: SchoolHolidayBreak, listings: P
       if (registration?.closesOn) add("closes", "Registration closes", registration.closesOn);
     }
 
-    const isGoosh = isGooshVacationCare(listing.website);
-    const camp = sampleCampSchedule(listing.sampleArtwork?.banner);
+    const camp = listing.campSchedule?.ranges.length ? listing.campSchedule : undefined;
     if (camp) {
-      for (const { start, end = start, venue } of camp.ranges) {
-        const window = weekdayDateSpan(start, end);
-        add(`camp:${start}:${end}:${venue ?? ""}`, `Camp dates ${window}${venue ? `, ${venue}` : ""}`, start, end);
+      const source = camp.kind === "care" && camp.href
+        ? { kind: "care", listingId: listing.id, href: camp.href } as const
+        : activity;
+      for (const { key, range, start, end } of campCalendarEntries(camp, breakDates.start, breakDates.end)) {
+        add(key, campCalendarDetail(camp, range, weekdayDateSpan), start, end, source, range.kind !== "dates");
       }
-    } else if (!isGoosh && !listing.byAppointment) {
+    } else if (!listing.byAppointment) {
       for (const session of listing.sessions) {
         if (session.weekday === null || !sessionMatches(listing, session, filters)) continue;
         const time = session.startTime && session.endTime ? timeRange(session.startTime, session.endTime) : "";
@@ -77,8 +68,7 @@ export function buildHolidaySchedule(breakDates: SchoolHolidayBreak, listings: P
         }
       }
     }
-    const hasCareDates = isGoosh && careDates.some(([, activity]) => activity !== null);
-    if (events.length === before && !hasCareDates) undated.push(listing);
+    if (events.length === before) undated.push(listing);
   }
 
   const weekDays = new Map<string, typeof days>();
@@ -94,7 +84,7 @@ export function buildHolidaySchedule(breakDates: SchoolHolidayBreak, listings: P
     const entries = events.flatMap(event => {
       const start = event.start < first ? first : event.start;
       const end = event.end > last ? last : event.end;
-      if (start > end || (event.source.kind === "activity" && !overlapsWeekday(start, end, filters.weekday))) return [];
+      if (start > end || !overlapsWeekday(start, end, filters.weekday)) return [];
       return [{ ...event, start, end }];
     });
     entries.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));

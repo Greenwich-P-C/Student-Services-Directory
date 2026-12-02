@@ -25,6 +25,7 @@ import {
   parseAdminListingInput,
 } from "@/lib/admin/editor";
 import { recordEntitlement } from "@/lib/admin/entitlements";
+import { parseCampScheduleForm, saveCampSchedule } from "@/lib/calendar/camp-store";
 import { CALENDAR_YEARS } from "@/lib/calendar/school-dates";
 import { removePcEvent, saveCalendarTerm, savePcEvent, setCalendarPupilFree, setImportedEventHidden } from "@/lib/calendar/store";
 import { requestNow, testHooksEnabled } from "@/lib/clock";
@@ -97,6 +98,19 @@ export async function changeCalendarAction(form: FormData) {
           testHooksEnabled() ? () => requestNow(headers) : undefined);
         break;
     }
+    revalidatePath("/calendar");
+  });
+}
+
+export async function changeCampScheduleAction(form: FormData) {
+  const { db } = await requireAdminAction();
+  const params = new URLSearchParams();
+  const year = formString(form, "year");
+  const listingId = formString(form, "listingId");
+  if (CALENDAR_YEARS.some(item => String(item) === year)) params.set("year", year);
+  if (z.uuid().safeParse(listingId).success) params.set("camp", listingId);
+  await attempt(`/admin/calendar${params.size ? `?${params}` : ""}`, "Holiday schedule updated.", async () => {
+    await saveCampSchedule(db, parseCampScheduleForm(form));
     revalidatePath("/calendar");
   });
 }

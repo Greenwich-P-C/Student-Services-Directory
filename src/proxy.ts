@@ -5,7 +5,7 @@ import { PUBLIC_REVALIDATE_ONLY_CACHE, PUBLIC_STATIC_CDN_CACHE } from "@/lib/cac
 import { testHooksEnabled } from "@/lib/clock";
 import { allowSearchIndexing } from "@/lib/config";
 import { emailHashKey } from "@/lib/email-hash";
-import { readSelection, SELECTION_KEYS, selectionHref } from "@/lib/listings/browse-params";
+import { FILTER_FORM_BASELINE, readSelection, SELECTION_KEYS, selectionHref } from "@/lib/listings/browse-params";
 import {
   MAX_ISR_CATEGORY_ID,
   publishedListingId,
@@ -28,7 +28,8 @@ function internalRewriteToken(): string {
 }
 
 function browseFilterKey(searchParams: URLSearchParams): string | null {
-  if (searchParams.has("notice")) return null;
+  if (searchParams.has("notice") || searchParams.has(FILTER_FORM_BASELINE)) return null;
+  if (searchParams.get("period") === "holidays" && searchParams.has("day")) return null;
   const raw: Record<string, string | string[]> = {};
   for (const key of SELECTION_KEYS) {
     const values = searchParams.getAll(key);
