@@ -6,12 +6,12 @@ import { AutoSubmit } from "@/components/auto-submit";
 import { WhatsAppQr } from "@/components/whatsapp-qr";
 import { WhatsAppWaiter } from "@/components/whatsapp-waiter";
 import { redirect } from "next/navigation";
-import { readCookie, safeNextPath, SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { pendingWhatsAppCookieName, sessionCookieName } from "@/lib/auth/cookies";
+import { readCookie, safeNextPath } from "@/lib/auth/sign-in";
 import {
   hasPhoneSession,
   pendingWhatsAppSignIn,
   signInMessageText,
-  WHATSAPP_PENDING_COOKIE,
   whatsAppBusinessNumber,
   whatsAppLink,
   whatsAppSimulationEnabled,
@@ -46,13 +46,13 @@ export default async function WhatsAppSignInPage({
   const params = await searchParams;
   const next = safeNextPath(typeof params.next === "string" ? params.next : "/");
   const h = await headers();
-  const cookie = (await cookies()).get(WHATSAPP_PENDING_COOKIE)?.value;
+  const cookie = (await cookies()).get(pendingWhatsAppCookieName())?.value;
   const db = getDb();
   const now = requestNow(h);
   const pending = await pendingWhatsAppSignIn(db, cookie, now);
   // Already signed in with WhatsApp, e.g. the poll and "I've sent it" both
   // collected the same code and this one lost the race: go on.
-  if (!pending && (await hasPhoneSession(db, readCookie(h, SESSION_COOKIE), now))) redirect(next);
+  if (!pending && (await hasPhoneSession(db, readCookie(h, sessionCookieName()), now))) redirect(next);
   const businessNumber = whatsAppBusinessNumber();
   const simulate = whatsAppSimulationEnabled();
 

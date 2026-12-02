@@ -1,7 +1,8 @@
 import type pg from "pg";
 import type { Queryable } from "@/lib/db/pool";
 import { appBaseUrl, isProduction, type Env, type HeaderGetter } from "@/lib/config";
-import { safeNextPath, SESSION_COOKIE } from "@/lib/public-paths";
+import { safeNextPath } from "@/lib/public-paths";
+import { LEGACY_AUTH_COOKIE_NAMES, pendingWhatsAppCookieName, sessionCookieName } from "./cookies";
 import { configuredSender, deliveryOutcome, type MagicLinkSender } from "./senders";
 import {
   consumeMagicLinkToken,
@@ -10,9 +11,7 @@ import {
   SESSION_TTL_MS,
   withdrawMagicLinkToken,
 } from "./tokens";
-import { WHATSAPP_CODE_TTL_MS, WHATSAPP_PENDING_COOKIE } from "./whatsapp";
-
-export { safeNextPath, SESSION_COOKIE };
+export { safeNextPath };
 
 export function magicLinkUrl(token: string, next: string, env: Env = process.env): string {
   const url = new URL("/auth/verify", appBaseUrl(env));
@@ -87,40 +86,32 @@ export async function completeSignIn(
   return { email, sessionSecret: session.secret, expiresAt: session.expiresAt };
 }
 
-export function sessionCookieHeader(secret: string, env: Env = process.env): string {
+function authCookieHeader(name: string, value: string, maxAge: number, env: Env): string {
   const parts = [
-    `${SESSION_COOKIE}=${secret}`,
+    `${name}=${value}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
-    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    `Max-Age=${maxAge}`,
   ];
   if (isProduction(env)) parts.push("Secure");
   return parts.join("; ");
 }
 
-export function clearSessionCookieHeader(env: Env = process.env): string {
-  const parts = [`${SESSION_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
-  if (isProduction(env)) parts.push("Secure");
-  return parts.join("; ");
-}
-
-export function pendingWhatsAppCookieHeader(value: string, env: Env = process.env): string {
-  const parts = [
-    `${WHATSAPP_PENDING_COOKIE}=${value}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${Math.floor(WHATSAPP_CODE_TTL_MS / 1000)}`,
-  ];
-  if (isProduction(env)) parts.push("Secure");
-  return parts.join("; ");
+export function sessionCookieHeaders(secret: string | null, env: Env = process.env): Headers {
+  const maxAge = secret === null ? 0 : SESSION_TTL_MS / 1000;
+  const headers = new Headers({ "set-cookie": authCookieHeader(sessionCookieName(env), secret ?? "", maxAge, env) });
+  // Retire the old cookies so rolling back cannot restore a signed-out browser.
+  if (isProduction(env)) {
+    for (const name of LEGACY_AUTH_COOKIE_NAMES) {
+      headers.append("set-cookie", authCookieHeader(name, "", 0, env));
+    }
+  }
+  return headers;
 }
 
 export function clearPendingWhatsAppCookieHeader(env: Env = process.env): string {
-  const parts = [`${WHATSAPP_PENDING_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
-  if (isProduction(env)) parts.push("Secure");
-  return parts.join("; ");
+  return authCookieHeader(pendingWhatsAppCookieName(env), "", 0, env);
 }
 
 export function readCookie(headers: HeaderGetter, name: string): string | undefined {

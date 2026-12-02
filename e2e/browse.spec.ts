@@ -886,6 +886,18 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     expect(warmRepeat.status()).toBe(200);
     expect(await warmRepeat.text()).toContain(listingName);
 
+    const listingApi = await warmContext.request.get("/api/listings");
+    expect(listingApi.status()).toBe(200);
+    expect(await listingApi.json()).toMatchObject({
+      listings: expect.arrayContaining([expect.objectContaining({ id: listingId })]),
+    });
+    expect(listingApi.headers()["cache-control"]).toBe("private, no-cache");
+    const etag = listingApi.headers().etag!;
+    expect(etag).toMatch(/^W\/"[\w-]+"$/);
+    const conditionalGet = (context: typeof warmContext) =>
+      context.request.get("/api/listings", { headers: { "if-none-match": etag } });
+    expect((await conditionalGet(warmContext)).status()).toBe(304);
+
     // Also keep an already-open anonymous tab that visited the listing and returned to All listings.
     const openAnonPage = await warmContext.newPage();
     await openAnonPage.goto("/");
@@ -915,8 +927,8 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     await expect(openAnonPage.getByRole("heading", { level: 1, name: listingName })).toHaveCount(0);
     await expect(openAnonPage.locator("main")).not.toContainText(listingName);
 
-    // 5. Immediately fetch warmed filtered/unfiltered browse, uppercase+lowercase detail, JSON and OG endpoints
-    // from a fresh anonymous context: both rendered cards and serialized payloads must be gone.
+    // 5. Revisit the directory routes as a fresh anonymous client. The HTML,
+    // JSON and image endpoints must all reflect the withdrawal.
     for (const url of ["/", "/?day=thu"]) {
       const afterBrowse = await freshAnonContext.request.get(url);
       expect(afterBrowse.status(), url).toBe(200);
@@ -927,6 +939,12 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     expect((await freshAnonContext.request.get(upperListingUrl)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/listings/${listingId}`)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/api/listings/${listingId}`)).status()).toBe(404);
+    const afterApi = await conditionalGet(freshAnonContext);
+    expect(afterApi.status()).toBe(200);
+    expect(afterApi.headers().etag).not.toBe(etag);
+    expect((await afterApi.json()).listings).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: listingId })]),
+    );
     expect((await freshAnonContext.request.get(`/listings/${listingId}/opengraph-image?v=4`)).status()).toBe(404);
   } finally {
     await adminContext.close();

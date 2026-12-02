@@ -9,6 +9,9 @@ test("signing in shows a WhatsApp code straight away; providers reach the email 
   await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=%2Fcalendar$/);
   await expect(page.getByTestId("whatsapp-code")).toBeVisible();
   await expect(page.getByRole("link", { name: "Ask the P&C to update it" })).toBeVisible();
+  expect(await page.context().cookies()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "__Host-ssd_wa_pending", secure: true, httpOnly: true, path: "/" }),
+  ]));
   await expect(page.getByLabel("Email address")).toHaveCount(0);
   await capture(page, testInfo, "06-sign-in", "Sign-in: the WhatsApp code at once, with a link to email sign-in");
   await page.getByRole("link", { name: "Sign in with email" }).click();
@@ -49,10 +52,17 @@ test("a sign-in link works without JavaScript and keeps its token out of referre
     extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
   });
   try {
+    await context.addCookies(["ssd_session", "ssd_wa_pending"].map((name) => ({
+      name, value: "old-cookie", domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax", secure: true,
+    })));
     const page = await context.newPage();
     const response = await page.goto(`/auth/verify?token=${encodeURIComponent(token)}`);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText(`Signed in as ${email}`)).toBeVisible();
+    const cookieNames = (await context.cookies()).map(({ name }) => name);
+    expect(cookieNames).toContain("__Host-ssd_session");
+    expect(cookieNames).not.toContain("ssd_session");
+    expect(cookieNames).not.toContain("ssd_wa_pending");
     // Only the origin may leave the page, never the token URL.
     expect(response?.headers()["referrer-policy"]).toBe("strict-origin");
   } finally {

@@ -191,6 +191,24 @@ Set these in the Vercel project's environment settings.
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
+### Restore and verify email sign-in
+
+Check the latest `[email] Resend failed` entry in the production Vercel logs.
+It includes the provider status and redacts addresses. In Resend, check the
+sending domain in `MAGIC_LINK_FROM`. Publish the exact DKIM and return-path
+records shown for that domain in GoDaddy, then verify it in Resend. Keep the
+existing Google Workspace MX records. If the sender or its key needs changing,
+update the production Vercel settings and redeploy the currently serving
+revision with the new mail settings.
+
+Request a link from `/sign-in/email` to a P&C-controlled test mailbox. Open
+the link and confirm sign-in works. Use that mailbox for a lightweight
+delivery check and alert on either a failed request or a missing message.
+An hourly check uses up to 24 of the 60 magic links available each UTC day.
+
+The change to `__Host-` cookies requires existing users to sign in again.
+Verify production email sign-in before deploying the cookie change.
+
 ### Deploy to production
 
 1. Merge the PR into protected `main` once it is up to date, its review
