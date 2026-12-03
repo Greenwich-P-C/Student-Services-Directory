@@ -54,6 +54,32 @@ jobs:
           npm run db:migrate
       - run: npm run build
 
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Static analysis of the workflow files. This repository allows only
+      # actions created by GitHub or owned by Greenwich-P-C, so zizmor comes
+      # from PyPI, pinned by version and file hash in zizmor-requirements.txt.
+      - name: Install zizmor
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zizmor"
+          "$RUNNER_TEMP/zizmor/bin/pip" install --require-hashes --only-binary :all: \
+            --no-deps --disable-pip-version-check --quiet \
+            -r .github/zizmor-requirements.txt
+      # Fails on high-severity findings only, as annotations on the run.
+      - name: Audit workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$RUNNER_TEMP/zizmor/bin/zizmor" --format github --min-severity high --no-progress .
+
   browser:
     name: End-to-end (Playwright)
     runs-on: ubuntu-latest
