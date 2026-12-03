@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Viewer } from "@/lib/auth/viewer";
 import { OCG_PARENT_GUIDANCE_URL } from "@/lib/copy";
+import { isFreeListingsMode } from "@/lib/config";
 import { STATIC_ARTWORK_VERSION } from "@/lib/public-paths";
 import { signOut } from "@/app/actions/auth";
 
@@ -40,11 +41,10 @@ export function SiteHeader({ viewer }: { viewer: Viewer | null }) {
           <p className="site-title"><span>Student</span>{" "}<span>services directory</span></p>
         </div>
       </Link>
-      <span className="masthead-marks" aria-hidden="true" />
       <nav className="account" aria-label="Account">
-        {viewer ? (
-          <>
-            <div className="account-links">
+        <div className="account-links">
+          {viewer ? (
+            <>
               {viewer.isAdmin && (
                 <Link className="pill-link" href="/admin" prefetch={false}>
                   Admin
@@ -58,26 +58,32 @@ export function SiteHeader({ viewer }: { viewer: Viewer | null }) {
               <form action={signOut} className="inline-form">
                 <button type="submit">Sign out</button>
               </form>
-            </div>
-            <small>{viewer.email !== null ? `Signed in as ${viewer.email}` : "Signed in with WhatsApp"}</small>
-          </>
-        ) : (
-          <Link className="pill-link masthead-sign-in" href="/sign-in" prefetch={false}>
-            Parent sign-in
+            </>
+          ) : (
+            <Link className="pill-link masthead-sign-in" href="/sign-in" prefetch={false}>
+              Parent sign-in
+            </Link>
+          )}
+          <Link className="pill-link masthead-provider-entry" href="/list-an-activity">
+            List an activity
           </Link>
-        )}
+        </div>
+        {viewer && <small>{viewer.email !== null ? `Signed in as ${viewer.email}` : "Signed in with WhatsApp"}</small>}
       </nav>
     </header>
   );
 }
 
 export function SiteFooter({ analyticsEnabled = false }: { analyticsEnabled?: boolean }) {
+  const freeMode = isFreeListingsMode();
   return (
     <footer className="site-footer" id="disclaimer">
       <div className="footer-inner">
         <p>
-          <strong>Local activities after school and in the holidays.</strong> Providers write their own listings and pay a
-          small yearly fee; not-for-profits list free. The P&amp;C does not check or endorse anyone listed here.{" "}
+          <strong>Local activities after school and in the holidays.</strong>{" "}
+          {freeMode ? "Listings are free for the current school year." : "Providers pay a yearly listing fee. Not-for-profits list free."}{" "}
+          The P&amp;C does not check or endorse anyone listed here.{" "}
+          <Link href="/list-an-activity">List an activity</Link>{" · "}
           <a href="#before-you-book">Read before you book</a>
         </p>
         <div className="footer-main">

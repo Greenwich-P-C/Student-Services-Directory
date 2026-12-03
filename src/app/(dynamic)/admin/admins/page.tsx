@@ -1,4 +1,4 @@
-import { addAdminAction, removeAdminAction } from "@/app/actions/admin";
+import { addAdminAction, clearAdminPhoneAction, removeAdminAction, setAdminPhoneAction } from "@/app/actions/admin";
 import { AdminShell, flashFrom } from "@/components/admin-shell";
 import { listAdmins } from "@/lib/admin/admins";
 import { adminPageMetadata, requireAdminPage } from "@/lib/page";
@@ -34,7 +34,7 @@ export default async function AdminsPage({
       current="/admin/admins"
       isAdmin
       title="Admins"
-      lede="People on this list can open the P&C admin console after signing in with a magic link. You can’t remove yourself."
+      lede="People on this list can open the P&C admin console. They sign in with WhatsApp from the number set here (which also counts them as a parent for liking listings), or with an emailed link as a backup. Only a one-way keyed hash of each number is stored. You can’t remove yourself."
       pendingCount={pendingCount}
       headerActions={
         <div className="admin-stat-pills">
@@ -53,6 +53,10 @@ export default async function AdminsPage({
               <label htmlFor="new-admin">Email address</label>
               <input id="new-admin" name="email" type="email" required placeholder="name@example.org" />
             </div>
+            <div className="field">
+              <label htmlFor="new-admin-phone">WhatsApp number (optional)</label>
+              <input id="new-admin-phone" name="phone" type="tel" inputMode="tel" autoComplete="off" placeholder="0491 570 156" />
+            </div>
             <button className="btn" type="submit">
               Add
             </button>
@@ -65,7 +69,8 @@ export default async function AdminsPage({
           </h2>
           <div className="admin-entity-list">
             {admins.map((a) => {
-              const isSelf = a.email === viewer.email;
+              const isSelf = a.email === viewer.adminEmail;
+              const slug = a.email.replace(/[^a-z0-9]+/gi, "-");
               return (
                 <div key={a.email} className="admin-entity-row">
                   <div className="admin-entity-identity">
@@ -74,13 +79,48 @@ export default async function AdminsPage({
                     </span>
                     <div className="admin-entity-text">
                       <strong className="admin-entity-name">{a.email}</strong>
-                      <span className="small muted">Added by {a.addedBy ?? "seed"}</span>
+                      <span className="small muted">
+                        {a.hasWhatsApp ? "Signs in with WhatsApp or email" : "Email sign-in only: no WhatsApp number"} ·
+                        Added by {a.addedBy ?? "seed"}
+                      </span>
                     </div>
                   </div>
                   <div className="admin-entity-controls">
-                    {isSelf ? (
-                      <span className="badge badge-pending">You</span>
-                    ) : (
+                    {isSelf && <span className="badge badge-pending">You</span>}
+                    <details className="admin-inline-disclosure">
+                      <summary className="btn btn-secondary btn-small" aria-label={`WhatsApp number for ${a.email}`}>
+                        {a.hasWhatsApp ? "Change WhatsApp…" : "Add WhatsApp…"}
+                      </summary>
+                      <div className="admin-confirm-panel">
+                        <form action={setAdminPhoneAction} className="admin-inline-add-form">
+                          <input type="hidden" name="email" value={a.email} />
+                          <div className="field">
+                            <label htmlFor={`phone-${slug}`}>WhatsApp number</label>
+                            <input
+                              id={`phone-${slug}`}
+                              name="phone"
+                              type="tel"
+                              inputMode="tel"
+                              autoComplete="off"
+                              required
+                              placeholder="0491 570 156"
+                            />
+                          </div>
+                          <button className="btn btn-small" type="submit">
+                            Save number
+                          </button>
+                        </form>
+                        {a.hasWhatsApp && (
+                          <form action={clearAdminPhoneAction}>
+                            <input type="hidden" name="email" value={a.email} />
+                            <button className="btn btn-danger-outline btn-small" type="submit">
+                              Remove WhatsApp number
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    </details>
+                    {!isSelf && (
                       <details className="admin-inline-disclosure admin-confirm-disclosure">
                         <summary className="btn btn-danger-outline btn-small" aria-label={`Remove ${a.email}`}>
                           Remove…

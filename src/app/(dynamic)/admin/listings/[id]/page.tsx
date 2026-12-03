@@ -31,7 +31,7 @@ export default async function AdminEditListingPage({
   const { db, now, viewer, pendingCount } = await requireAdminPage(`/admin/listings/${id}`);
   if (!viewer.isAdmin) {
     return (
-      <AdminShell current="/admin/listings" isAdmin={false} title="Edit listing">
+      <AdminShell current="/admin/listings" returnTo={`/admin/listings/${id}`} isAdmin={false} title="Edit listing">
         {null}
       </AdminShell>
     );

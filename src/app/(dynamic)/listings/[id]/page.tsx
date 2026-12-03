@@ -72,11 +72,19 @@ export default async function LiveListingPage({ params, searchParams }: Props) {
             {hasFilters ? "← Back to filtered listings" : "← All listings"}
           </Link>
         </p>
-        {query.notice === "not-on-list" && (
+        {viewer?.phoneHash && !viewer.isApprovedParent ? (
           <p className="flash flash-info" role="status">
-            Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from the
-            number the P&amp;C has for you.
+            Your WhatsApp number isn&rsquo;t recognised as a current parent on the P&amp;C&rsquo;s list, so you
+            can&rsquo;t like listings. Changed your number?{" "}
+            <a href="https://greenwich-p.schools.nsw.gov.au/p-c">Ask the P&amp;C to update it</a>.
           </p>
+        ) : (
+          query.notice === "not-on-list" && (
+            <p className="flash flash-info" role="status">
+              Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from the
+              number the P&amp;C has for you.
+            </p>
+          )
         )}
         <ListingCard
           listing={listing}

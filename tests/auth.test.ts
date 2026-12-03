@@ -401,6 +401,31 @@ describe("auth routes", () => {
     expect(again.headers.get("set-cookie")).toBeNull();
   });
 
+  it("sets and clears a host-only secure production cookie and ignores the old name", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("EMAIL_HASH_KEY", DEV_EMAIL_HASH_KEY);
+    const { token } = await issueMagicLinkToken(db.pool, "provider@example.test", NOW);
+    const verify = await verifyRoute(request("POST", "/api/auth/verify", { body: { token } }));
+    const [header, ...legacyClears] = verify.headers.getSetCookie();
+    expect(header).toMatch(/^__Host-ssd_session=[\w.-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
+    expect(legacyClears).toEqual([
+      "ssd_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+      "ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+    ]);
+    const cookie = header!.split(";")[0]!;
+    const legacy = cookie.replace("__Host-", "");
+    const me = async (cookie: string) => (await meRoute(request("GET", "/api/auth/me", { cookie }))).json();
+    expect((await me(legacy)).viewer).toBeNull();
+    expect((await me(`${legacy}; ${cookie}`)).viewer.email).toBe("provider@example.test");
+
+    const out = await signoutRoute(request("POST", "/api/auth/signout", { cookie }));
+    expect(out.headers.getSetCookie()).toEqual([
+      "__Host-ssd_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+      ...legacyClears,
+    ]);
+    expect((await me(cookie)).viewer).toBeNull();
+  });
+
   it("answers 503 with a safe message, not 500, when Resend refuses the send, and keeps no token", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test");
     vi.stubEnv("MAGIC_LINK_FROM", "noreply@example.test");

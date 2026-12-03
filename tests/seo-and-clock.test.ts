@@ -3,7 +3,7 @@ import robots from "@/app/robots";
 import { requestNow } from "@/lib/clock";
 import { allowSearchIndexing, analyticsMeasurementId, safeAppBaseUrl } from "@/lib/config";
 import { sampleArtwork } from "@/lib/listings/sample-artwork";
-import { upcomingSampleCampDates } from "@/lib/listings/sample-camp-dates";
+import { upcomingCampDates, type CampSchedule } from "@/lib/listings/sample-camp-dates";
 import type { PublicListing } from "@/lib/listings/public";
 import { STATIC_ARTWORK_VERSION } from "@/lib/public-paths";
 import {
@@ -15,32 +15,19 @@ import {
   serializeJsonLd,
 } from "@/lib/seo";
 
-it("drops completed camp dates at Sydney midnight without including the Galuwa closure", () => {
-  const upcoming = upcomingSampleCampDates("galuwa", new Date("2026-11-25T00:00:00Z"));
-  const before = upcomingSampleCampDates("galuwa", new Date("2027-01-25T12:59:59Z"));
-  const after = upcomingSampleCampDates("galuwa", new Date("2027-01-25T13:00:00Z"));
-  expect(upcoming?.labels).toContain("25 Jan");
-  const weekdays = upcomingSampleCampDates("galuwa", new Date("2026-11-25T00:00:00Z"), { weekdays: true });
-  expect(weekdays?.labels).toHaveLength(9);
-  expect(weekdays?.labels[0]).toBe("Mon 7 – Fri 11 Dec");
-  expect(weekdays?.labels.at(-1)).toBe("Mon 1 – Tue 2 Feb");
-  expect(weekdays?.labels.join(" ")).not.toMatch(/\b20\d{2}\b/);
-  expect(upcoming?.notes).toEqual(["No camp 26 Jan."]);
-  expect(before?.labels).toEqual(["25 Jan", "27–29 Jan", "1–2 Feb"]);
-  expect(after?.labels).toEqual(["27–29 Jan", "1–2 Feb"]);
-  expect(after?.notes).toEqual(["No camp 26 Jan."]);
-  expect(upcomingSampleCampDates("galuwa", new Date("2027-01-29T13:00:00Z"))?.notes).toEqual([]);
-  expect(upcomingSampleCampDates("galuwa", new Date("2027-02-02T13:00:00Z"))).toBeUndefined();
-  expect(upcomingSampleCampDates("scouts", new Date("2026-11-25T00:00:00Z"))).toBeUndefined();
-});
-
-it.each([
-  ["sports-camp", "2027-01-14", "12–14 Jan, Ryde netball"],
-  ["jba-basketball", "2027-01-29", "4–29 Jan"],
-  ["soccer", "2027-01-29", "27–29 Jan"],
-])("filters %s using the same dates shown to users", (banner, lastDay, label) => {
-  expect(upcomingSampleCampDates(banner, new Date(lastDay + "T12:59:59Z"))?.labels).toEqual([label]);
-  expect(upcomingSampleCampDates(banner, new Date(lastDay + "T13:00:00Z"))).toBeUndefined();
+it("drops completed camp dates at Sydney midnight and keeps the closure note through the week", () => {
+  const schedule: CampSchedule = { kind: "camp", ranges: [
+    { start: "2027-01-25", end: "2027-01-25", kind: "dates" },
+    { start: "2027-01-26", end: "2027-01-26", kind: "closed", detail: "Australia Day" },
+    { start: "2027-01-27", end: "2027-01-29", kind: "dates" },
+    { start: "2027-02-01", end: "2027-02-02", kind: "window" },
+  ] };
+  const dates = (now: string, weekdays = false) => upcomingCampDates(schedule, new Date(now), { weekdays });
+  expect(dates("2027-01-25T12:59:59Z")?.labels).toEqual(["25 Jan", "27–29 Jan", "Published window: 1–2 Feb"]);
+  expect(dates("2027-01-25T13:00:00Z", true)?.labels).toEqual(["Wed 27 – Fri 29 Jan", "Published window: Mon 1 – Tue 2 Feb"]);
+  expect(dates("2027-01-27T00:00:00Z")?.notes).toEqual(["Closed 26 Jan · Australia Day"]);
+  expect(dates("2027-01-29T13:00:00Z")?.notes).toEqual([]);
+  expect(dates("2027-02-02T13:00:00Z")).toBeUndefined();
 });
 
 const sampleListing = (overrides: Partial<PublicListing> = {}): PublicListing => ({

@@ -9,7 +9,8 @@ export function json(data: unknown, init: ResponseInit = {}): Response {
 
 export function errorResponse(error: unknown): Response {
   if (isAppError(error)) {
-    return json({ error: error.code, message: error.message, details: error.details }, { status: error.status });
+    const details = error.code === "bad_request" ? error.details : undefined;
+    return json({ error: error.code, message: error.message, details }, { status: error.status });
   }
   console.error(error);
   return json({ error: "internal", message: "Something went wrong." }, { status: 500 });
@@ -48,8 +49,30 @@ export function assertSameOrigin(request: Request): void {
 
 /** Read a JSON object body. Anything else (null, an array, a number) is a 400. */
 export async function readJson(request: Request, maxBytes = 100_000): Promise<Record<string, unknown>> {
-  const text = await request.text();
-  if (text.length > maxBytes) throw new AppError("bad_request", "Request too large.");
+  if (Number(request.headers.get("content-length")) > maxBytes) {
+    throw new AppError("bad_request", "Request too large.");
+  }
+  if (!request.body) return {};
+
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new AppError("bad_request", "Request too large.");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
   if (!text) return {};
   let value: unknown;
   try {

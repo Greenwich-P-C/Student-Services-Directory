@@ -270,8 +270,8 @@ describe("categories and admins", () => {
     await makeAdmin(db.pool, "first@example.test");
     await makeAdmin(db.pool, "second@example.test");
     const results = await Promise.allSettled([
-      removeAdmin(db.pool, "first@example.test", "second@example.test"),
-      removeAdmin(db.pool, "second@example.test", "first@example.test"),
+      removeAdmin(db.pool, { email: "first@example.test" }, "second@example.test"),
+      removeAdmin(db.pool, { email: "second@example.test" }, "first@example.test"),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await listAdmins(db.pool)).toHaveLength(1);
@@ -279,10 +279,10 @@ describe("categories and admins", () => {
 
   it("adds and removes admins, lowercased, and an admin can't remove themselves", async () => {
     await makeAdmin(db.pool);
-    await addAdmin(db.pool, ADMIN, "Second.Admin@Example.TEST");
+    await addAdmin(db.pool, { email: ADMIN }, "Second.Admin@Example.TEST");
     expect((await listAdmins(db.pool)).map((a) => a.email)).toEqual(["admin@example.test", "second.admin@example.test"]);
-    await expect(removeAdmin(db.pool, ADMIN, ADMIN)).rejects.toMatchObject({ code: "conflict" });
-    await removeAdmin(db.pool, ADMIN, "second.admin@example.test");
+    await expect(removeAdmin(db.pool, { email: ADMIN }, ADMIN)).rejects.toMatchObject({ code: "conflict" });
+    await removeAdmin(db.pool, { email: ADMIN }, "second.admin@example.test");
     expect((await listAdmins(db.pool)).map((a) => a.email)).toEqual(["admin@example.test"]);
   });
 });

@@ -23,7 +23,7 @@ export const GET = route(async (request: Request) => {
 export const POST = route(async (request: Request) => {
   const db = getDb();
   const admin = await requireAdmin(db, request.headers);
-  const entitlement = await recordEntitlement(db, admin.email, await readJson(request));
+  const entitlement = await recordEntitlement(db, admin.adminEmail, await readJson(request));
   revalidatePublicDirectory(entitlement.listingId);
   return json({ ok: true, entitlement }, { status: 201 });
 });

@@ -25,6 +25,8 @@ export const E2E_PHONES = {
   fans: ["+61491572665", "+61491572983"],
   /** Never on the list. */
   visitor: "+61491573770",
+  /** A P&C admin's WhatsApp number, not a parent. Used by the desktop project only. */
+  admin: "+61491573087",
 } as const;
 
 /** 11:00 on Friday 20 November 2026, Sydney time (AEDT). */

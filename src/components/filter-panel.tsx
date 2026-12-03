@@ -13,6 +13,7 @@ import {
 import type { Category } from "@/lib/admin/categories";
 import {
   DAYS,
+  FILTER_FORM_BASELINE,
   PERIOD_OPTIONS,
   readSelection,
   selectionHref,
@@ -27,12 +28,12 @@ const subscribeToHydration = () => () => {};
 const clientSnapshot = () => true;
 const serverSnapshot = () => false;
 
-function readForm(form: HTMLFormElement): BrowseSelection | undefined {
+function readForm(form: HTMLFormElement, changedControl?: string): BrowseSelection | undefined {
   const raw: Record<string, string> = {};
   for (const [key, value] of new FormData(form)) {
-    if (typeof value === "string" && value !== "") raw[key] = value;
+    if (typeof value === "string") raw[key] = value;
   }
-  const { selection, error } = readSelection(raw);
+  const { selection, error } = readSelection(raw, changedControl);
   return error ? undefined : selection;
 }
 
@@ -71,6 +72,7 @@ export function FilterPanel({
   resultCount,
   idPrefix,
   closeHref,
+  onShowResults,
   onSelect,
 }: {
   selection: BrowseSelection;
@@ -79,6 +81,7 @@ export function FilterPanel({
   idPrefix: string;
   /** Set in the phone drawer: a no-JS way to close it that keeps the current filters. */
   closeHref?: string;
+  onShowResults?: () => void;
   /** Instant in-memory filter handler from BrowseView; falls back to router.replace if omitted. */
   onSelect?: (nextSelection: BrowseSelection, mode?: "replace" | "push") => void;
 }) {
@@ -117,8 +120,8 @@ export function FilterPanel({
   }, []);
 
   function changeFilter(event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
-    const form = event.currentTarget.form;
-    const nextSelection = form && readForm(form);
+    const { form, name } = event.currentTarget;
+    const nextSelection = form && readForm(form, name);
     if (nextSelection) applyFilters(nextSelection);
   }
 
@@ -135,6 +138,7 @@ export function FilterPanel({
         if (nextSelection) applyFilters(nextSelection);
       }}
     >
+      <input type="hidden" name={FILTER_FORM_BASELINE} value={`${appliedSelection.period ?? ""}:${appliedSelection.day ?? ""}`} />
       <div className="panel-head">
         <h2 id={groupId("title")}>Filters</h2>
         {closeHref && (
@@ -159,7 +163,7 @@ export function FilterPanel({
           <label htmlFor={groupId("category")}>Category</label>
           <select id={groupId("category")} name="category" value={selection.category ?? ""} onChange={changeFilter}>
             <option value="">Any category</option>
-            {unavailableCategory && <option value={selection.category}>{UNAVAILABLE_CATEGORY_LABEL}</option>}
+            {unavailableCategory && <option value={selection.category} hidden>{UNAVAILABLE_CATEGORY_LABEL}</option>}
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -258,9 +262,22 @@ export function FilterPanel({
           Clear all
         </a>
         {(closeHref || pending) && (
-          <span className="hint" role="status">
+          <span className={hydrated && onShowResults && !pending ? "sr-only" : "hint"} role="status">
             {pending ? "Updating listings…" : `${resultCount} ${resultCount === 1 ? "listing matches" : "listings match"}`}
           </span>
+        )}
+        {hydrated && onShowResults && (
+          <button
+            className="btn"
+            type="button"
+            onClick={(event) => {
+              const drawer = event.currentTarget.closest("details");
+              if (drawer) drawer.open = false;
+              onShowResults();
+            }}
+          >
+            Show {resultCount} {resultCount === 1 ? "result" : "results"}
+          </button>
         )}
       </div>
     </form>

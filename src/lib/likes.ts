@@ -12,9 +12,9 @@ export const EMAIL_SIGN_IN_CANNOT_LIKE_MESSAGE =
 
 /**
  * Like a visible listing. Only parents signed in with WhatsApp whose number
- * is on the list of current parents may like; a repeat like changes nothing.
- * Likes store the phone's keyed hash, not the number, and carry across
- * school years while the parent stays on the list.
+ * is on the list of current parents or on the admin list may like; a repeat
+ * like changes nothing. Likes store the phone's keyed hash, not the number,
+ * and carry across school years while the number stays on either list.
  */
 export async function likeListing(
   db: Queryable,
@@ -25,13 +25,14 @@ export async function likeListing(
   if (!viewer.phoneHash) throw new AppError("forbidden", EMAIL_SIGN_IN_CANNOT_LIKE_MESSAGE);
   if (!viewer.isApprovedParent) throw new AppError("forbidden", NOT_ON_ALLOWLIST_MESSAGE);
   if (!(await isPubliclyVisible(db, listingId, now))) throw new AppError("not_found", "Listing not found.");
-  // Re-check the list in the write itself, in case the parent was removed
-  // since the viewer was read. The phone hash also goes into email_hash, which
-  // keeps the table's original key until a contract migration drops it (0013).
+  // Re-check both lists in the write itself, in case the parent or admin was
+  // removed since the viewer was read. The phone hash also goes into email_hash,
+  // which keeps the table's original key until a contract migration drops it (0013).
   const { rowCount } = await db.query(
     `INSERT INTO likes (listing_id, phone_hash, email_hash, created_at)
      SELECT $1, $2, $2, $3
       WHERE EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $2)
+         OR EXISTS (SELECT 1 FROM admins WHERE phone_hash = $2)
      ON CONFLICT DO NOTHING`,
     [listingId, viewer.phoneHash, now],
   );

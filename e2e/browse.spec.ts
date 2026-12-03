@@ -96,9 +96,12 @@ test("category changes apply immediately and the phone drawer stays open until c
   await expect(page.getByTestId("result-count")).toContainText("Sport");
   if (phone) {
     await expect(drawer).toHaveAttribute("open", "");
-    await expect(form.getByRole("status")).toHaveText(/listings match/);
-    await form.getByRole("link", { name: "Close" }).click();
+    await expect(form.getByRole("status")).toHaveText("4 listings match");
+    const showResults = form.getByRole("button", { name: "Show 4 results" });
+    await showResults.focus();
+    await page.keyboard.press("Enter");
     await expect(drawer).not.toHaveAttribute("open", "");
+    await expect(page.getByRole("region", { name: "Listings", exact: true })).toBeFocused();
     await expect(page.getByTestId("result-count")).toContainText("Sport");
   }
   await page.getByRole("link", { name: "Remove filter: Sport" }).click();
@@ -111,7 +114,7 @@ test("category changes apply immediately and the phone drawer stays open until c
   await expect(category).toHaveValue("");
 });
 
-test("the filter panel works without JavaScript, one day at a time", async ({ browser }, testInfo) => {
+test("the filter panel switches between holidays and weekdays without JavaScript", async ({ browser }, testInfo) => {
   const context = await browser.newContext({
     javaScriptEnabled: false,
     viewport: testInfo.project.use.viewport ?? undefined,
@@ -119,7 +122,7 @@ test("the filter panel works without JavaScript, one day at a time", async ({ br
     baseURL: testInfo.project.use.baseURL,
   });
   const page = await context.newPage();
-  await page.goto("/");
+  await page.goto("/?period=holidays");
   const phone = testInfo.project.name === "phone";
   const form = phone ? page.locator("details.drawer form") : page.locator(".panel-inline form");
   if (phone) {
@@ -134,8 +137,7 @@ test("the filter panel works without JavaScript, one day at a time", async ({ br
   await form.locator("label", { hasText: /^Thu$/ }).click();
   await form.locator("label", { hasText: "Walking bus from school" }).click();
   await form.getByRole("button", { name: "Apply filters" }).click();
-  await expect(page).toHaveURL(/day=thu/);
-  await expect(page).toHaveURL(/transport=walking_bus/);
+  await expect(page).toHaveURL(/\?day=thu&transport=walking_bus&period=term$/);
   expect(await page.getByTestId("listing-card").locator(".listing-name").allInnerTexts()).toEqual([
     "Thursday Bus Club",
     "Appointment Bus Tutor",
@@ -145,35 +147,128 @@ test("the filter panel works without JavaScript, one day at a time", async ({ br
   await form.getByRole("button", { name: "Apply filters" }).click();
   await expect(page).toHaveURL(/category=\d+/);
   expect(await cardNames(page)).toEqual(["Thursday Bus Club"]);
+  if (phone) await page.locator("summary.btn-filters").click();
+  await form.locator("label", { hasText: /^School holidays$/ }).click();
+  await form.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page).toHaveURL(/\?category=\d+&transport=walking_bus&period=holidays$/);
+  await expect(page.getByTestId("result-count")).toContainText("Sport + Walking bus from school + School holidays");
+  await page.goto("/?day=thu&transport=walking_bus&period=term");
+  if (phone) await page.locator("summary.btn-filters").click();
+  await form.getByRole("group", { name: "When in the year" }).locator("label", { hasText: /^Any$/ }).click();
+  await form.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page).toHaveURL(/\?transport=walking_bus$/);
   // A second day in the URL is refused rather than silently narrowed.
   await page.goto("/?day=thu&day=fri");
   await expect(page.locator(".flash-error")).toContainText("Choose one day at a time.");
   await context.close();
 });
 
-test("a filter picked before hydration applies when scripts arrive", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "phone", "the native drawer can be opened before hydration");
-  let resume!: () => void;
-  const scriptsReady = new Promise<void>((resolve) => { resume = resolve; });
-  await page.route(/\/_next\/static\/chunks\/.*\.js(\?|$)/, async (route) => {
-    await scriptsReady;
-    await route.continue();
+for (const { start, choice, target } of [
+  { start: "?transport=walking_bus&period=holidays", choice: "Thu", target: "?day=thu&transport=walking_bus&period=term" },
+  { start: "?day=thu&transport=walking_bus&period=term", choice: "School holidays", target: "?transport=walking_bus&period=holidays" },
+]) {
+  test(`${choice} picked before hydration applies when scripts arrive`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "phone", "one native drawer per transition");
+    let resume!: () => void;
+    const scriptsReady = new Promise<void>((resolve) => { resume = resolve; });
+    await page.route(/\/_next\/static\/chunks\/.*\.js(\?|$)/, async (route) => {
+      await scriptsReady;
+      await route.continue();
+    });
+    try {
+      await page.goto(`/${start}`, { waitUntil: "domcontentloaded" });
+      await page.locator("summary.btn-filters").click();
+      const drawer = page.locator("details.drawer");
+      const form = drawer.locator("form");
+      await expect(form.getByRole("button", { name: "Apply filters" })).toBeVisible();
+      await form.locator("label").filter({ hasText: new RegExp(`^${choice}$`) }).click();
+      expect(new URL(page.url()).search).toBe(start);
+      resume();
+      await expect.poll(() => new URL(page.url()).search).toBe(target);
+      await expect(form.getByRole("button", { name: "Apply filters" })).toHaveCount(0);
+      await expect(drawer).toHaveAttribute("open", "");
+    } finally {
+      resume();
+    }
   });
+}
+
+test("hydrated holiday and weekday choices preserve other filters and activity period history", async ({ page }, testInfo) => {
+  await page.goto("/?day=thu&time=after-school&transport=walking_bus&period=term");
+  const periods = page.getByRole("navigation", { name: "Activity period" });
+  const holidays = periods.getByRole("link", { name: "School holidays" });
+  const term = periods.getByRole("link", { name: "Term time" });
+  await expect(holidays).toHaveAttribute("href", "/?time=after-school&transport=walking_bus&period=holidays");
+  await holidays.click();
+  await expect(page).toHaveURL(/\?time=after-school&transport=walking_bus&period=holidays$/);
+  await expect(holidays).toHaveAttribute("aria-current", "page");
+  await page.goBack();
+  await expect(term).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("link", { name: "Remove filter: Thursday" })).toBeVisible();
+  await page.goForward();
+  await expect(holidays).toHaveAttribute("aria-current", "page");
+
+  const phone = testInfo.project.name === "phone";
+  const drawer = page.locator("details.drawer");
+  if (phone) await drawer.locator("summary").click();
+  const form = phone ? drawer.locator("form") : page.locator(".panel-inline form");
+  await form.locator("label", { hasText: /^Tue$/ }).click();
+  await expect(page).toHaveURL(/\?day=tue&time=after-school&transport=walking_bus&period=term$/);
+  await form.locator("label", { hasText: /^School holidays$/ }).click();
+  await expect(page).toHaveURL(/\?time=after-school&transport=walking_bus&period=holidays$/);
+  await expect(form.locator('input[name="day"]:checked')).toHaveValue("");
+  await form.locator("label", { hasText: /^Tue$/ }).click();
+  await form.getByRole("group", { name: "When in the year" }).locator("label", { hasText: /^Any$/ }).click();
+  await expect(page).toHaveURL(/\?time=after-school&transport=walking_bus$/);
+});
+
+test("the category picker uses site-wide live listings and After school matches starts", async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "one database fixture covers both directory changes");
+  const pool = db();
+  const categoryName = "E2E Afternoon Clubs";
+  const { rows: [category] } = await pool.query<{ id: number }>(
+    "INSERT INTO categories (name) VALUES ($1) RETURNING id", [categoryName],
+  );
+  const categoryId = category!.id;
+  const picker = page.locator(".panel-inline").getByLabel("Category", { exact: true });
+  const listingName = "E2E Tuesday Walking Bus";
+  let insertedListingId: string | undefined;
   try {
-    await page.goto("/", { waitUntil: "domcontentloaded" });
-    await page.locator("summary.btn-filters").click();
-    const drawer = page.locator("details.drawer");
-    const form = drawer.locator("form");
-    await expect(form.getByRole("button", { name: "Apply filters" })).toBeVisible();
-    await form.locator("label", { hasText: /^Thu$/ }).click();
-    await expect(page).toHaveURL(/\/$/);
-    resume();
-    await expect(page).toHaveURL(/\?day=thu$/);
-    await expect(form.getByRole("button", { name: "Apply filters" })).toHaveCount(0);
-    await expect(drawer).toHaveAttribute("open", "");
-    await expect(page.getByTestId("result-count")).toContainText("Thursday");
+    await page.goto("/");
+    await expect(picker.locator("option", { hasText: categoryName })).toHaveCount(0);
+    await page.goto(`/?category=${categoryId}`);
+    await expect(page.getByTestId("empty-state")).toBeVisible();
+    await page.getByRole("link", { name: `Remove filter: ${categoryName}` }).click();
+    await expect(page.getByTestId("empty-state")).toHaveCount(0);
+
+    const now = new Date(NOW);
+    const { listingId, revisionId } = await createListing(pool, "afternoon-club@example.test", {
+      name: listingName, categoryId, description: "A Tuesday session which ends after 5 pm.",
+      area: "Testville", contactEmail: null, contactPhone: null, website: null, logoId: null, abn: null,
+      notForProfit: true, tier: "standard", yearMin: 0, yearMax: 6, wwccConditionAccepted: true,
+      byAppointment: false,
+      sessions: [{ weekday: 2, startTime: "15:00", endTime: "17:30", location: "Test venue", period: "term", transport: "walking_bus", transportNotes: null }],
+    }, now);
+    insertedListingId = listingId;
+    await page.reload();
+    await expect(picker.locator("option", { hasText: categoryName })).toHaveCount(0);
+    await approveRevision(pool, "admin@example.test", revisionId, now, { freeMode: true });
+
+    // The new category is still selectable with a weekday that excludes its only listing.
+    await page.goto("/?day=mon&period=term");
+    await expect(picker.locator("option", { hasText: categoryName })).toHaveCount(1);
+    await expect(page.getByRole("link", { name: listingName, exact: true })).toHaveCount(0);
+    await page.goto(`/?category=${categoryId}&day=tue&time=after-school&transport=walking_bus&period=term`);
+    await expect(page.locator(".panel-inline").getByLabel("After school starts 3–5pm", { exact: true })).toBeChecked();
+    const match = page.getByTestId("listing-card").filter({ hasText: listingName }).locator("li.is-match");
+    await expect(match).toContainText("Tue 3–5:30pm");
+
+    const api = await request.get(`/api/listings?category=${categoryId}&weekday=2&from=15:00&to=17:00&transport=walking_bus&period=term`);
+    expect(api.ok()).toBe(true);
+    expect((await api.json()).listings).toEqual([]);
   } finally {
-    resume();
+    if (insertedListingId) await pool.query("DELETE FROM listings WHERE id = $1", [insertedListingId]);
+    await pool.query("DELETE FROM categories WHERE id = $1", [categoryId]);
   }
 });
 
@@ -211,18 +306,25 @@ test("tablet drawer applies filters and wider tablets show two cards per row", a
   } finally {
     page.off("request", onRequest);
   }
-  await expect(page).toHaveURL(/day=thu&transport=walking_bus$/);
+  await expect(page).toHaveURL(/day=thu&transport=walking_bus&period=term$/);
   expect(filterRequests).toEqual([]);
   await expect(drawer).toHaveAttribute("open", "");
   await drawer.getByRole("link", { name: "Close" }).click();
   expect(await cardNames(page)).toEqual(["Thursday Bus Club", "Appointment Bus Tutor"]);
+  const singleCard = page.getByTestId("listing-card").filter({
+    has: page.getByRole("heading", { name: "Thursday Bus Club", exact: true }),
+  });
+  await expect(singleCard).toHaveCSS("display", "grid");
+  expect(await singleCard.evaluate(card => card.getBoundingClientRect().width)).toBeCloseTo(
+    await page.locator('.group[data-category="Sport"] .cards').evaluate(grid => grid.getBoundingClientRect().width),
+  );
   const periods = page.getByRole("navigation", { name: "Activity period" });
   const term = periods.getByRole("link", { name: "Term time" });
   await term.click();
   await expect(page).toHaveURL(/day=thu&transport=walking_bus&period=term$/);
   await expect(term).toHaveAttribute("aria-current", "page");
   await periods.getByRole("link", { name: "All activities" }).click();
-  await expect(page).toHaveURL(/day=thu&transport=walking_bus$/);
+  await expect(page).toHaveURL(/\?transport=walking_bus$/);
   await capture(page, testInfo, "18-browse-1024", "Tablet 1024px: sticky browse controls and two-column results");
   await drawer.locator("summary").click();
   await expect(drawer).toHaveAttribute("open", "");
@@ -412,7 +514,7 @@ test("a listing's detail page", async ({ page }, testInfo) => {
   await page.goto(`/listings/${id}`);
   await expect(page.getByRole("heading", { level: 1, name: "Premium Paid Swim" })).toBeVisible();
   await expect(page.locator(".badge-paid")).toHaveText("Featured");
-  await expect(page.getByText("Liked by 0 parents")).toBeVisible();
+  await expect(page.getByTestId("like-count")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Sign in to like" })).toBeVisible();
   await expect(page.getByText("01 234 567 890")).toBeVisible();
   await capture(page, testInfo, "05-listing-detail", "Premium Paid Swim listing detail");
@@ -489,7 +591,7 @@ test("drawer keeps its keyboard and resize behavior without ResizeObserver", asy
 
 test("returning from a listing detail preserves active browse filters", async ({ page }) => {
   await page.goto("/?day=thu&transport=walking_bus");
-  await page.getByRole("link", { name: "Thursday Bus Club" }).click();
+  await page.getByRole("link", { name: "Thursday Bus Club", exact: true }).click();
   await expect(page).toHaveURL(/\/listings\/[0-9a-f-]+\?from=/);
   const backLink = page.getByRole("link", { name: /Back to filtered listings/ });
   await expect(backLink).toBeVisible();
@@ -613,9 +715,9 @@ test("immediate filters use the request clock at Sydney midnight", async ({
   await rolloverPage.locator("summary.btn-filters").click();
   const rolloverForm = rolloverPage.locator("details.drawer form");
   await rolloverForm.locator("label", { hasText: /^Thu$/ }).click();
-  await expect(rolloverPage).toHaveURL(/day=thu$/);
+  await expect(rolloverPage).toHaveURL(/day=thu&period=term$/);
   await expect(rolloverForm.getByRole("status")).toHaveText("0 listings match");
-  await expect(rolloverPage.getByTestId("result-count")).toContainText("0 listings match Thursday.");
+  await expect(rolloverPage.getByTestId("result-count")).toContainText("0 listings match Thursday + Term time.");
   await rolloverContext.close();
 });
 
@@ -643,6 +745,10 @@ test("public pages, static assets and APIs serve CDN-cacheable headers and head 
     expect(filteredRes.status()).toBe(200);
     expect(filteredRes.headers()["cache-control"] ?? "").not.toContain("no-store");
     expect(filteredRes.headers()["cdn-cache-control"]).toBeUndefined();
+
+    const oldHolidayLink = await anonContext.request.get("/?day=thu&transport=walking_bus&period=holidays", { maxRedirects: 0 });
+    expect(oldHolidayLink.status()).toBe(307);
+    expect(oldHolidayLink.headers().location).toBe("/?transport=walking_bus&period=holidays");
 
     // Out-of-range/unknown category IDs stay dynamic so crawlers cannot flood ISR cache entries.
     const unknownCatRes = await anonContext.request.get("/?category=2147483647");
@@ -787,6 +893,18 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     expect(warmRepeat.status()).toBe(200);
     expect(await warmRepeat.text()).toContain(listingName);
 
+    const listingApi = await warmContext.request.get("/api/listings");
+    expect(listingApi.status()).toBe(200);
+    expect(await listingApi.json()).toMatchObject({
+      listings: expect.arrayContaining([expect.objectContaining({ id: listingId })]),
+    });
+    expect(listingApi.headers()["cache-control"]).toBe("private, no-cache");
+    const etag = listingApi.headers().etag!;
+    expect(etag).toMatch(/^W\/"[\w-]+"$/);
+    const conditionalGet = (context: typeof warmContext) =>
+      context.request.get("/api/listings", { headers: { "if-none-match": etag } });
+    expect((await conditionalGet(warmContext)).status()).toBe(304);
+
     // Also keep an already-open anonymous tab that visited the listing and returned to All listings.
     const openAnonPage = await warmContext.newPage();
     await openAnonPage.goto("/");
@@ -816,8 +934,8 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     await expect(openAnonPage.getByRole("heading", { level: 1, name: listingName })).toHaveCount(0);
     await expect(openAnonPage.locator("main")).not.toContainText(listingName);
 
-    // 5. Immediately fetch warmed filtered/unfiltered browse, uppercase+lowercase detail, JSON and OG endpoints
-    // from a fresh anonymous context: both rendered cards and serialized payloads must be gone.
+    // 5. Revisit the directory routes as a fresh anonymous client. The HTML,
+    // JSON and image endpoints must all reflect the withdrawal.
     for (const url of ["/", "/?day=thu"]) {
       const afterBrowse = await freshAnonContext.request.get(url);
       expect(afterBrowse.status(), url).toBe(200);
@@ -828,6 +946,12 @@ test("deleting a listing immediately evicts warmed anonymous filtered browse and
     expect((await freshAnonContext.request.get(upperListingUrl)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/listings/${listingId}`)).status()).toBe(404);
     expect((await freshAnonContext.request.get(`/api/listings/${listingId}`)).status()).toBe(404);
+    const afterApi = await conditionalGet(freshAnonContext);
+    expect(afterApi.status()).toBe(200);
+    expect(afterApi.headers().etag).not.toBe(etag);
+    expect((await afterApi.json()).listings).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: listingId })]),
+    );
     expect((await freshAnonContext.request.get(`/listings/${listingId}/opengraph-image?v=4`)).status()).toBe(404);
   } finally {
     await adminContext.close();

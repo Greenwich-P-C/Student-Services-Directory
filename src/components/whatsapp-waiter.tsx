@@ -10,8 +10,22 @@ const POLL_MS = 3000;
  * WhatsApp, whether their message has arrived. The "I've sent it" button
  * runs the same check, so the page never has two requests collecting the
  * same sign-in at once. Without JavaScript the button posts the form instead.
+ *
+ * Tabs of one browser share the pending sign-in cookie. If another tab
+ * started a newer code, this tab's code no longer counts, so it reloads to
+ * show the current one.
  */
-export function WhatsAppWaiter({ next, expiredHref }: { next: string; expiredHref: string }) {
+export function WhatsAppWaiter({
+  next,
+  expiredHref,
+  unrecognisedHref,
+  code,
+}: {
+  next: string;
+  expiredHref: string;
+  unrecognisedHref: string;
+  code: string;
+}) {
   const checkRef = useRef<((manual: boolean) => Promise<void>) | null>(null);
   const [notArrived, setNotArrived] = useState(false);
 
@@ -24,10 +38,20 @@ export function WhatsAppWaiter({ next, expiredHref }: { next: string; expiredHre
       clearTimeout(timer);
       try {
         const response = await fetch("/api/auth/whatsapp/collect", { method: "POST" });
-        const body = (await response.json().catch(() => ({}))) as { status?: string };
+        const body = (await response.json().catch(() => ({}))) as { status?: string; code?: string };
+        if (body.status === "pending" && body.code && body.code !== code) {
+          stopped = true;
+          window.location.reload();
+          return;
+        }
         if (body.status === "signed-in") {
           stopped = true;
           window.location.assign(next);
+          return;
+        }
+        if (body.status === "unrecognised") {
+          stopped = true;
+          window.location.assign(unrecognisedHref);
           return;
         }
         if (body.status === "expired") {
@@ -72,7 +96,7 @@ export function WhatsAppWaiter({ next, expiredHref }: { next: string; expiredHre
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [next, expiredHref]);
+  }, [next, expiredHref, unrecognisedHref, code]);
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     const check = checkRef.current;

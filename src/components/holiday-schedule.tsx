@@ -39,7 +39,7 @@ export function HolidaySchedule({ listings, filters, now, back, calendar }: {
         </div>
         <span>{today < schoolBreak.start ? "Next break" : "Current break"}</span>
       </header>
-      <p className="holiday-break-note">Published ranges show the dates supplied by providers. Check the listing for session details.</p>
+      <p className="holiday-break-note">Check with the provider for individual dates and availability.</p>
       {schoolBreak.previousTerm && (
         <p className="holiday-term-boundary">
           <strong>Last day of Term {schoolBreak.previousTerm.number} for students</strong>
@@ -52,14 +52,14 @@ export function HolidaySchedule({ listings, filters, now, back, calendar }: {
           const rows = week.entries.map(event => {
             const startColumn = weekday(event.start);
             const endColumn = Math.min(weekday(event.end), 5) + 1;
-            const listOnly = startColumn > 5 || (weekendFilter && event.source.kind === "activity");
+            const listOnly = !event.summaryOnly && (startColumn > 5 || (weekendFilter && event.source.kind === "activity"));
             return { event, startColumn, endColumn, listOnly };
           });
           const chartHasEntries = rows.some(row => !row.listOnly);
           const weekTitle = startsOnWeekend && index === 0 ? "Opening weekend" : `Week ${index + (startsOnWeekend ? 0 : 1)}`;
           return (
             <section className="holiday-week" key={week.monday} aria-labelledby={`holiday-week-${week.monday}`}
-              data-weekend={weekdays.length === 0 || undefined}>
+              data-weekend={(weekdays.length === 0 && !chartHasEntries) || undefined}>
               <div className="holiday-week-head holiday-columns">
                 <h3 id={`holiday-week-${week.monday}`}>
                   <span>{weekTitle}</span>
@@ -99,8 +99,8 @@ export function HolidaySchedule({ listings, filters, now, back, calendar }: {
                           if (pointer.pointerType !== "touch") setHoveredListing(event.source.listingId);
                         }}
                         onPointerLeave={() => setHoveredListing(null)}>
-                        <div className="holiday-entry-text">
-                          <span className="holiday-entry-date">{weekdayDateSpan(event.start, event.end)}</span>
+                        <div className="holiday-entry-text" data-summary-only={event.summaryOnly || undefined}>
+                          {!event.summaryOnly && <span className="holiday-entry-date">{weekdayDateSpan(event.start, event.end)}</span>}
                           <div>
                             <Link href={event.source.kind === "activity" ? detailHref(event.source.listingId) : event.source.href} prefetch={false}
                               onFocus={focus => {
@@ -110,7 +110,7 @@ export function HolidaySchedule({ listings, filters, now, back, calendar }: {
                             <small>{event.detail}</small>
                           </div>
                         </div>
-                        {!listOnly && (
+                        {!listOnly && !event.summaryOnly && (
                           <div className="holiday-track" aria-hidden="true">
                             <span className="holiday-range" style={{ gridColumn: `${startColumn} / ${endColumn}` }} />
                           </div>

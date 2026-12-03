@@ -22,7 +22,7 @@ export function SignInForm({ next }: { next: string }) {
           aria-describedby={state.error ? "email-error email-hint" : "email-hint"}
         />
         <p className="hint" id="email-hint">
-          Providers and admins: use your usual email. Parents sign in with WhatsApp above.
+          Use your business email to create or manage listings. P&amp;C admins should use the email on the admin list.
         </p>
         {state.error && (
           <p className="error-text" id="email-error" role="alert">

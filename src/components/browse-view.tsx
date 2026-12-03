@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ActiveChipStrip } from "@/components/active-chip-strip";
 import { DirectoryIcon } from "@/components/directory-icon";
 import { DirectoryToolbar } from "@/components/directory-toolbar";
@@ -16,6 +16,7 @@ import {
   chipLabel,
   filterListings,
   readSelection,
+  removeFilter,
   selectionHref,
   selectionToFilters,
   type BrowseSelection,
@@ -48,7 +49,7 @@ export interface BrowseViewProps {
   initialError?: string;
   initialNotice?: string;
   todayIso: string;
-  viewer: { signedIn: boolean; canLike: boolean };
+  viewer: { signedIn: boolean; canLike: boolean; unrecognisedParent?: boolean };
   likedIds: string[];
 }
 
@@ -87,10 +88,15 @@ export function BrowseView({
   }
 
   const { selection, error } = state;
+  const resultsRef = useRef<HTMLElement>(null);
   const today = useMemo(() => new Date(todayIso), [todayIso]);
   const likedSet = useMemo(() => new Set(likedIds), [likedIds]);
   const filters = useMemo(() => selectionToFilters(selection), [selection]);
   const listings = useMemo(() => filterListings(allListings, filters), [allListings, filters]);
+  const pickerCategories = useMemo(() => {
+    const liveCategoryIds = new Set(allListings.map((listing) => listing.category.id));
+    return categories.filter((category) => liveCategoryIds.has(category.id));
+  }, [allListings, categories]);
   const active = useMemo(() => activeKeys(selection), [selection]);
   const labels = useMemo(() => active.map((k) => chipLabel(k, selection, categories)), [active, selection, categories]);
   const back = useMemo(() => selectionHref(selection), [selection]);
@@ -99,11 +105,11 @@ export function BrowseView({
   const removals = useMemo(() => {
     if (listings.length > 0 || active.length === 0) return [];
     return active.map((key) => {
-      const without = { ...selection, [key]: undefined };
+      const without = removeFilter(selection, key);
       return {
         key,
         label: chipLabel(key, selection, categories),
-        href: selectionHref(selection, key),
+        href: selectionHref(without),
         nextSelection: without,
         count: filterListings(allListings, selectionToFilters(without)).length,
       };
@@ -161,7 +167,13 @@ export function BrowseView({
     [applySelection],
   );
 
-  const panelProps = { selection, categories, resultCount: listings.length, onSelect: applySelection };
+  const panelProps = { selection, categories: pickerCategories, resultCount: listings.length, onSelect: applySelection };
+
+  function showResults() {
+    const results = resultsRef.current;
+    results?.focus({ preventScroll: true });
+    results?.scrollIntoView({ block: "start" });
+  }
 
   // Find the first listing that renders a banner so it gets eager + fetchPriority="high" for LCP.
   const firstBannerListingId = useMemo(
@@ -174,7 +186,7 @@ export function BrowseView({
       <DirectoryToolbar page="browse" signedIn={viewer.signedIn} returnTo={back} selection={selection}
         activeFilterCount={active.length} onPeriodClick={handleSelectionLink}>
         <PhoneFilterDrawer activeCount={active.length}>
-          <FilterPanel {...panelProps} idPrefix="drawer" closeHref={back} />
+          <FilterPanel {...panelProps} idPrefix="drawer" closeHref={back} onShowResults={showResults} />
         </PhoneFilterDrawer>
       </DirectoryToolbar>
       <div className="layout">
@@ -182,12 +194,12 @@ export function BrowseView({
           <div className="bar">
             <ActiveChipStrip>
               {active.map((key, i) => {
-                const nextSelection = { ...selection, [key]: undefined };
+                const nextSelection = removeFilter(selection, key);
                 return (
                   <a
                     key={key}
                     className="active-chip"
-                    href={selectionHref(selection, key)}
+                    href={selectionHref(nextSelection)}
                     aria-label={`Remove filter: ${labels[i]}`}
                     onClick={handleSelectionLink(nextSelection)}
                   >
@@ -215,7 +227,7 @@ export function BrowseView({
           </div>
         </aside>
 
-        <section className="results" aria-labelledby="results-heading">
+        <section className="results" aria-labelledby="results-heading" tabIndex={-1} ref={resultsRef}>
           <h1 id="results-heading" className="sr-only">
             Listings
           </h1>
@@ -224,11 +236,19 @@ export function BrowseView({
               {error} Showing everything instead.
             </p>
           )}
-          {initialNotice === "not-on-list" && (
+          {viewer.unrecognisedParent ? (
             <p className="flash flash-info" role="status">
-              Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from the
-              number the P&amp;C has for you.
+              Your WhatsApp number isn&rsquo;t recognised as a current parent on the P&amp;C&rsquo;s list, so you
+              can&rsquo;t like listings. Changed your number?{" "}
+              <a href="https://greenwich-p.schools.nsw.gov.au/p-c">Ask the P&amp;C to update it</a>.
             </p>
+          ) : (
+            initialNotice === "not-on-list" && (
+              <p className="flash flash-info" role="status">
+                Only parents on the P&amp;C&rsquo;s parent list can like listings, after signing in with WhatsApp from
+                the number the P&amp;C has for you.
+              </p>
+            )
           )}
 
           {groups.map(([category, items]) => (
@@ -236,7 +256,7 @@ export function BrowseView({
               <h2 className="group-h">
                 <span>{category}</span> <small>{plural(items.length, "listing", "listings")}</small>
               </h2>
-              <div className={`cards${items.length === 1 ? " cards-single" : ""}`}>
+              <div className={`cards${items.length === 1 ? " cards-single" : items.length === 2 ? " cards-pair" : ""}`}>
                 {items.map((listing) => (
                   <ListingCard
                     key={listing.id}
