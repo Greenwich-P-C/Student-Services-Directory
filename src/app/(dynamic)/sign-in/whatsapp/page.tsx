@@ -49,7 +49,13 @@ export default async function WhatsAppSignInPage({
   const cookie = (await cookies()).get(pendingWhatsAppCookieName())?.value;
   const db = getDb();
   const now = requestNow(h);
-  const pending = await pendingWhatsAppSignIn(db, cookie, now);
+  const rawPending = await pendingWhatsAppSignIn(db, cookie, now);
+  // If the pending code was already refused, show the unrecognised-parent page
+  // instead of waiting on it or auto-starting a new code behind the user's back.
+  if (rawPending?.refused && params.unrecognised !== "1") {
+    redirect(withNext("/sign-in/whatsapp", next, "unrecognised"));
+  }
+  const pending = rawPending && !rawPending.refused ? rawPending : null;
   // Already signed in with WhatsApp, e.g. the poll and "I've sent it" both
   // collected the same code and this one lost the race: go on.
   if (!pending && (await hasPhoneSession(db, readCookie(h, sessionCookieName()), now))) redirect(next);

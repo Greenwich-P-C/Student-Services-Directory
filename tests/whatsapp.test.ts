@@ -168,6 +168,12 @@ describe("WhatsApp sign-in", () => {
     );
     // Code is consumed and no phone hash was stored for the unrecognised sender.
     expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: started.code }, NOW)).toBe("unknown_code");
+    // `pendingWhatsAppSignIn` reports `refused: true` so reloading shows the refusal and retry replaces it.
+    expect(await pendingWhatsAppSignIn(db.pool, started.cookie, NOW)).toMatchObject({
+      code: started.code,
+      matched: true,
+      refused: true,
+    });
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
     // A second collector (e.g. another waiting tab or racing button) still sees "unrecognised", not "expired".
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
@@ -378,18 +384,14 @@ describe("collect route", () => {
     const cross = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie, origin: "https://evil.example" }));
     expect(cross.status).toBe(403);
 
-    // An unrecognised number clears the pending cookie without setting a session cookie,
-    // and a second collector with the same cookie also gets "unrecognised" rather than "expired".
+    // An unrecognised number sets no session cookie and leaves the pending cookie alone so
+    // another waiting tab in the same browser also gets "unrecognised" rather than "expired".
     const stranger = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     const strangerCookie = `${pendingWhatsAppCookieName()}=${stranger.cookie}`;
     await recordWhatsAppMessage(db.pool, { from: "61491570156", text: stranger.code }, NOW);
     const refused = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: strangerCookie }));
     expect(await refused.json()).toEqual({ status: "unrecognised" });
-    expect(refused.headers.getSetCookie()).toEqual([
-      nodeEnv === "production"
-        ? "__Host-ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
-        : "ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    ]);
+    expect(refused.headers.getSetCookie()).toEqual([]);
     const secondRefused = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: strangerCookie }));
     expect(await secondRefused.json()).toEqual({ status: "unrecognised" });
   });

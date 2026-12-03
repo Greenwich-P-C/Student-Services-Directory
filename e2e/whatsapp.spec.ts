@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { recordWhatsAppMessage } from "../src/lib/auth/whatsapp";
 import { hashPhone } from "../src/lib/phone";
-import { E2E_PHONES } from "./env";
+import { E2E_PHONES, NOW } from "./env";
 import { capture, db, listingIdByName, phones, signInAsParent, who } from "./helpers";
 
 /** The QR image's accessible name, so a check can't pass on the caption alone. */
@@ -61,6 +62,47 @@ test("an unrecognised WhatsApp number isn't signed in and sees why", async ({ pa
   await capture(page, testInfo, "06f-whatsapp-unrecognised", "WhatsApp sign-in: unrecognised number refused with explanation");
 });
 
+test("two waiting tabs both show the unrecognised-parent message after refusal", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "one browser context is enough");
+  const context = await browser.newContext({
+    baseURL: testInfo.project.use.baseURL,
+    extraHTTPHeaders: testInfo.project.use.extraHTTPHeaders,
+  });
+  try {
+    const [a, b] = await Promise.all([context.newPage(), context.newPage()]);
+    await Promise.all([a.goto("/sign-in"), b.goto("/sign-in")]);
+    await expect
+      .poll(
+        async () => {
+          const codes = await Promise.all(
+            [a, b].map((p) => p.getByTestId("whatsapp-code").innerText({ timeout: 2000 }).catch(() => "")),
+          );
+          return codes[0] !== "" && codes[0] === codes[1];
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+
+    const code = await a.getByTestId("whatsapp-code").innerText();
+    // Deliver like Meta's webhook without reloading either tab, so both tabs
+    // independently poll /api/auth/whatsapp/collect against the same refused row.
+    expect(await recordWhatsAppMessage(db(), { from: E2E_PHONES.visitor.slice(1), text: code }, new Date(NOW))).toBe(
+      "unrecognised",
+    );
+
+    // Both tabs land on the unrecognised-parent explanation, never a false expiry.
+    for (const tab of [a, b]) {
+      await expect(tab).toHaveURL(/\/sign-in\/whatsapp\?unrecognised=1$/, { timeout: 15_000 });
+      await expect(tab.locator(".flash-error")).toContainText("didn’t recognise your WhatsApp number as a parent");
+    }
+    // Requesting a fresh code after refusal still works immediately.
+    await a.getByRole("button", { name: "Get a sign-in code" }).click();
+    await expect(a.getByTestId("whatsapp-code")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test("WhatsApp sign-in works without JavaScript through the I've-sent-it button", async ({ browser }, testInfo) => {
   const context = await browser.newContext({
     javaScriptEnabled: false,
@@ -85,9 +127,11 @@ test("WhatsApp sign-in works without JavaScript through the I've-sent-it button"
     await page.getByRole("button", { name: "I’ve sent it" }).click();
     await expect(page.locator(".flash-error")).toContainText("hasn’t arrived yet");
 
-    // An unrecognised number is refused with an explanation and can try again.
-    await page.getByTestId("whatsapp-simulate").getByLabel("Phone number").fill(E2E_PHONES.visitor);
-    await page.getByRole("button", { name: "Simulate the message" }).click();
+    // An unrecognised number arriving in the background is refused by "I've sent it" and can try again.
+    const refusedCode = await page.getByTestId("whatsapp-code").innerText();
+    expect(
+      await recordWhatsAppMessage(db(), { from: E2E_PHONES.visitor.slice(1), text: refusedCode }, new Date(NOW)),
+    ).toBe("unrecognised");
     await page.getByRole("button", { name: "I’ve sent it" }).click();
     await expect(page).toHaveURL(/\/sign-in\/whatsapp\?unrecognised=1$/);
     await expect(page.locator(".flash-error")).toContainText("didn’t recognise your WhatsApp number as a parent");

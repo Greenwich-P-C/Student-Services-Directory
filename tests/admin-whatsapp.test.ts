@@ -249,6 +249,37 @@ describe("an admin signed in with WhatsApp", () => {
     expect(issuedSeq).toBeLessThan(rows[0]!.phone_set_seq);
   });
 
+  it("refuses collection when a concurrent admin-phone removal commits first", async () => {
+    await makeAdmin(db.pool);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: started.code, sentAt: NOW }, NOW)).toBe(
+      "matched",
+    );
+
+    // Hold the same locks as `withAdminChange` while clearing the admin phone,
+    // start collecting in parallel, then commit the removal: collection must
+    // wait for the lock and see the committed removal rather than opening a session.
+    const removing = await db.pool.connect();
+    try {
+      await removing.query("BEGIN");
+      await removing.query("LOCK TABLE whatsapp_sign_ins IN SHARE ROW EXCLUSIVE MODE");
+      await removing.query("LOCK TABLE admins IN SHARE ROW EXCLUSIVE MODE");
+      await removing.query("UPDATE admins SET phone_hash = NULL, phone_set_seq = NULL WHERE email = $1", [ADMIN]);
+
+      const collecting = collectWhatsAppSignIn(db.pool, started.cookie, NOW);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await removing.query("COMMIT");
+
+      expect(await collecting).toEqual({ status: "unrecognised" });
+      expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    } finally {
+      removing.release();
+    }
+    const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
+    expect(rows[0]!.n).toBe(0);
+  });
+
   it("never treats a phone session without a proof value as an admin's", async () => {
     await makeAdmin(db.pool);
     await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
