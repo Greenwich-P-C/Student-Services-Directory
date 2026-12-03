@@ -20,6 +20,7 @@ import {
   recordWhatsAppMessage,
   signInMessageText,
   startWhatsAppSignIn,
+  unrecognisedText,
   validWebhookSignature,
   WHATSAPP_CALLER_LIMIT,
   WHATSAPP_CLOCK_SKEW_S,
@@ -135,7 +136,8 @@ describe("sign-in codes", () => {
 });
 
 describe("WhatsApp sign-in", () => {
-  it("signs a browser in once the code arrives from WhatsApp, and only once", async () => {
+  it("signs a listed parent's browser in once the code arrives from WhatsApp, and only once", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     expect(started.code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "pending", code: started.code });
@@ -159,7 +161,46 @@ describe("WhatsApp sign-in", () => {
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "expired" });
   });
 
+  it("refuses sign-in for an unrecognised WhatsApp number without creating a session, even on a second collect or late list addition", async () => {
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: signInMessageText(started.code) }, NOW)).toBe(
+      "unrecognised",
+    );
+    // Code is consumed and no phone hash was stored for the unrecognised sender.
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: started.code }, NOW)).toBe("unknown_code");
+    // `pendingWhatsAppSignIn` reports `refused: true` so reloading shows the refusal and retry replaces it.
+    expect(await pendingWhatsAppSignIn(db.pool, started.cookie, NOW)).toMatchObject({
+      code: started.code,
+      matched: true,
+      refused: true,
+    });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // A second collector (e.g. another waiting tab or racing button) still sees "unrecognised", not "expired".
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // Adding the number after the webhook already refused it still keeps browser and WhatsApp in agreement.
+    await addAllowlistPhone(db.pool, OTHER);
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
+    expect(rows[0]!.n).toBe(0);
+    // Once the code expires, collection reports expired.
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, new Date(NOW.getTime() + WHATSAPP_CODE_TTL_MS + 1000))).toEqual({
+      status: "expired",
+    });
+  });
+
+  it("refuses collection and stays unrecognised on retry if a parent is removed before collecting", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW)).toBe("matched");
+    await db.pool.query("DELETE FROM allowlist_phones WHERE phone_hash = $1", [hashPhone(PARENT)]);
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
+    expect(rows[0]!.n).toBe(0);
+  });
+
   it("stores no code, secret or number in readable form", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW);
     const { rows } = await db.pool.query("SELECT row_to_json(w)::text AS t FROM whatsapp_sign_ins w");
@@ -229,6 +270,7 @@ describe("WhatsApp sign-in", () => {
   });
 
   it("keeps a matched code collectable when opening the session fails", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW);
     await db.pool.query(`
@@ -301,6 +343,7 @@ describe("collect route", () => {
   it.each(["test", "production"])("reports pending, then sets and clears cookies in %s", async (nodeEnv) => {
     vi.stubEnv("NODE_ENV", nodeEnv);
     vi.stubEnv("EMAIL_HASH_KEY", DEV_EMAIL_HASH_KEY);
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     const cookie = `${pendingWhatsAppCookieName()}=${started.cookie}`;
     const pending = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie }));
@@ -340,6 +383,17 @@ describe("collect route", () => {
     // Another site can't drive it.
     const cross = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie, origin: "https://evil.example" }));
     expect(cross.status).toBe(403);
+
+    // An unrecognised number sets no session cookie and leaves the pending cookie alone so
+    // another waiting tab in the same browser also gets "unrecognised" rather than "expired".
+    const stranger = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    const strangerCookie = `${pendingWhatsAppCookieName()}=${stranger.cookie}`;
+    await recordWhatsAppMessage(db.pool, { from: "61491570156", text: stranger.code }, NOW);
+    const refused = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: strangerCookie }));
+    expect(await refused.json()).toEqual({ status: "unrecognised" });
+    expect(refused.headers.getSetCookie()).toEqual([]);
+    const secondRefused = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: strangerCookie }));
+    expect(await secondRefused.json()).toEqual({ status: "unrecognised" });
   });
 });
 
@@ -384,6 +438,7 @@ describe("Meta webhook", () => {
   });
 
   it("matches a signed message's code, replies once when a token is set, and ignores other numbers", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, new Date());
     // Sent to a different business number on the same app: ignored.
     expect((await webhook(signed(webhookPayload("61491570006", started.code, "999")))).status).toBe(200);
@@ -402,9 +457,26 @@ describe("Meta webhook", () => {
     expect((await webhook(signed(webhookPayload("61491570006", started.code)))).status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect((await collectWhatsAppSignIn(db.pool, started.cookie)).status).toBe("signed-in");
+
+    // An unrecognised number gets the not-recognised reply once and no session.
+    const stranger = await startWhatsAppSignIn(db.pool, CALLER, new Date());
+    expect((await webhook(signed(webhookPayload("61491570156", stranger.code)))).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, strangerInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(strangerInit.body))).toMatchObject({
+      messaging_product: "whatsapp",
+      to: "61491570156",
+      type: "text",
+      text: { body: unrecognisedText("Greenwich Public School P&C") },
+    });
+    expect((await webhook(signed(webhookPayload("61491570156", stranger.code)))).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await collectWhatsAppSignIn(db.pool, stranger.cookie)).toEqual({ status: "unrecognised" });
   });
 
   it("refuses a message sent before its code was issued, such as a late redelivery", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
+    await addAllowlistPhone(db.pool, OTHER);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     const before = new Date(NOW.getTime() - (WHATSAPP_CLOCK_SKEW_S + 5) * 1000);
     const late = { from: "61491570006", text: started.code };
@@ -425,6 +497,7 @@ describe("Meta webhook", () => {
   });
 
   it("stops replying at the free allowance cap over any 32 UTC days, and signs in anyway", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -456,6 +529,7 @@ describe("Meta webhook", () => {
   });
 
   it("still signs in when the courtesy reply fails", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token-not-real");
     // Meta's error body can echo the recipient; none of it may reach the logs except numeric codes.
     const metaError = { error: { message: "Recipient 61491570006 is not valid", code: 131026, error_subcode: 2494010 } };

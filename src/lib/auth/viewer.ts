@@ -22,7 +22,7 @@ export interface Viewer {
    * writes record it (approvals, payments, added admins). Null for non-admins.
    */
   adminEmail: string | null;
-  /** On the list of current parents, so may like. */
+  /** On the list of current parents (or an admin with a WhatsApp number), so may like. */
   isApprovedParent: boolean;
   businessId: string | null;
   /**
@@ -73,7 +73,8 @@ export async function viewerForPhoneHash(
   phoneProofSeq: number | null = null,
 ): Promise<Viewer> {
   const { rows } = await db.query<{ is_parent: boolean; admin_email: string | null }>(
-    `SELECT EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1) AS is_parent,
+    `SELECT (EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1)
+             OR EXISTS (SELECT 1 FROM admins WHERE phone_hash = $1)) AS is_parent,
             (SELECT email FROM admins WHERE phone_hash = $1 AND phone_set_seq < $2::bigint) AS admin_email`,
     [phoneHash, phoneProofSeq],
   );

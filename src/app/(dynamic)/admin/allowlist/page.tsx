@@ -28,7 +28,7 @@ export default async function AllowlistPage({
       current="/admin/allowlist"
       isAdmin
       title="Parent allowlist"
-      lede="Parents sign in with WhatsApp. Those whose number is on this list can like listings. Likes carry over between school years and pause only while a parent is off the list."
+      lede="Parents sign in with WhatsApp. Those whose number is on this list—or set on the Admins page—can sign in and like listings. Likes carry over between school years and pause only while a number is off both lists."
       pendingCount={pendingCount}
       flash={flashFrom(params)}
     >

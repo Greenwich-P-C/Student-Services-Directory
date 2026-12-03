@@ -10,7 +10,9 @@ import { sessionCookieName } from "@/lib/auth/cookies";
 import { createPhoneSession } from "@/lib/auth/tokens";
 import { getViewer, isAdminViewer } from "@/lib/auth/viewer";
 import { collectWhatsAppSignIn, recordWhatsAppMessage, startWhatsAppSignIn } from "@/lib/auth/whatsapp";
+import { likeListing } from "@/lib/likes";
 import { createListing } from "@/lib/listings/editor";
+import { getPublicListing } from "@/lib/listings/public";
 import { hashPhone } from "@/lib/phone";
 import { FICTIONAL_MOBILES } from "@/lib/seed";
 import { setupTestDb } from "./helpers/db";
@@ -20,6 +22,7 @@ import {
   listingInput,
   makeAdmin,
   makeCategory,
+  makeVisibleListing,
   NOW,
   params,
   phoneCookieFor,
@@ -115,7 +118,7 @@ describe("an admin signed in with WhatsApp", () => {
       email: null,
       isAdmin: true,
       adminEmail: ADMIN,
-      isApprovedParent: false,
+      isApprovedParent: true,
       businessId: null,
     });
     expect((await listAdminsRoute(request("GET", "/api/admin/admins", { cookie }))).status).toBe(200);
@@ -147,12 +150,30 @@ describe("an admin signed in with WhatsApp", () => {
     expect(upload.status).toBe(403);
   });
 
-  it("can also like when the same number is on the parent list", async () => {
+  it("counts as a parent by default for liking, without double-counting if also on the parent list", async () => {
     await makeAdmin(db.pool);
     await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
-    await addAllowlistPhone(db.pool, ADMIN_PHONE);
+    const sport = await makeCategory(db.pool);
+    const listingId = await makeVisibleListing(db.pool, sport, { name: "Admin Liked Club" });
+
     const viewer = await viewerFor(await phoneCookieFor(db.pool, ADMIN_PHONE!));
     expect(viewer).toMatchObject({ isAdmin: true, isApprovedParent: true });
+    await likeListing(db.pool, viewer!, listingId, NOW);
+    expect((await getPublicListing(db.pool, listingId, NOW))?.likeCount).toBe(1);
+
+    // Also adding the admin's number to the parent list keeps the count at 1.
+    await addAllowlistPhone(db.pool, ADMIN_PHONE);
+    expect((await getPublicListing(db.pool, listingId, NOW))?.likeCount).toBe(1);
+
+    // Clearing the admin phone stops counting the like once it's off both lists.
+    await db.pool.query("DELETE FROM allowlist_phones WHERE phone_hash = $1", [hashPhone(ADMIN_PHONE!)]);
+    expect((await getPublicListing(db.pool, listingId, NOW))?.likeCount).toBe(1);
+    await clearAdminPhone(db.pool, BY, ADMIN);
+    expect((await getPublicListing(db.pool, listingId, NOW))?.likeCount).toBe(0);
+    expect(await viewerFor(await phoneCookieFor(db.pool, ADMIN_PHONE!))).toMatchObject({
+      isAdmin: false,
+      isApprovedParent: false,
+    });
   });
 
   it("gives no admin rights to a session from before the number was set", async () => {
@@ -171,14 +192,31 @@ describe("an admin signed in with WhatsApp", () => {
 
   it("counts when the code was issued, not when the browser collected it", async () => {
     await makeAdmin(db.pool);
-    // The code is issued and sent before the number becomes an admin's...
+    // An unlisted number that sent a code before enrollment stays refused so
+    // WhatsApp and the browser agree; a fresh code afterwards grants admin rights.
+    const unlistedBefore = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(
+      await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: unlistedBefore.code, sentAt: NOW }, NOW),
+    ).toBe("unrecognised");
+
+    // A listed parent whose code was issued and sent before becoming an admin...
+    await addAllowlistPhone(db.pool, ADMIN_PHONE);
     const before = await startWhatsAppSignIn(db.pool, CALLER, NOW);
-    await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: before.code, sentAt: NOW }, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: before.code, sentAt: NOW }, NOW)).toBe(
+      "matched",
+    );
     await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
-    // ...and collected afterwards, e.g. by a tablet that was offline.
+    // ...stays refused for the earlier unrecognised message...
+    expect(await collectWhatsAppSignIn(db.pool, unlistedBefore.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // ...and for the matched parent code collected afterwards (e.g. an offline tablet),
+    // keeps parent rights without gaining admin rights.
     const late = await collectWhatsAppSignIn(db.pool, before.cookie, NOW);
     if (late.status !== "signed-in") throw new Error("expected a session");
-    expect(await viewerFor(`${sessionCookieName()}=${late.sessionSecret}`)).toMatchObject({ isAdmin: false, adminEmail: null });
+    expect(await viewerFor(`${sessionCookieName()}=${late.sessionSecret}`)).toMatchObject({
+      isAdmin: false,
+      adminEmail: null,
+      isApprovedParent: true,
+    });
 
     // A code issued after the number was set gives admin rights.
     expect((await viewerFor(await whatsAppSignIn(ADMIN_PHONE!)))?.adminEmail).toBe(ADMIN);
@@ -209,6 +247,37 @@ describe("an admin signed in with WhatsApp", () => {
       ADMIN,
     ]);
     expect(issuedSeq).toBeLessThan(rows[0]!.phone_set_seq);
+  });
+
+  it("refuses collection when a concurrent admin-phone removal commits first", async () => {
+    await makeAdmin(db.pool);
+    await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: started.code, sentAt: NOW }, NOW)).toBe(
+      "matched",
+    );
+
+    // Hold the same locks as `withAdminChange` while clearing the admin phone,
+    // start collecting in parallel, then commit the removal: collection must
+    // wait for the lock and see the committed removal rather than opening a session.
+    const removing = await db.pool.connect();
+    try {
+      await removing.query("BEGIN");
+      await removing.query("LOCK TABLE whatsapp_sign_ins IN SHARE ROW EXCLUSIVE MODE");
+      await removing.query("LOCK TABLE admins IN SHARE ROW EXCLUSIVE MODE");
+      await removing.query("UPDATE admins SET phone_hash = NULL, phone_set_seq = NULL WHERE email = $1", [ADMIN]);
+
+      const collecting = collectWhatsAppSignIn(db.pool, started.cookie, NOW);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await removing.query("COMMIT");
+
+      expect(await collecting).toEqual({ status: "unrecognised" });
+      expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    } finally {
+      removing.release();
+    }
+    const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
+    expect(rows[0]!.n).toBe(0);
   });
 
   it("never treats a phone session without a proof value as an admin's", async () => {

@@ -7,7 +7,11 @@ import { json, route } from "@/lib/http";
 
 /**
  * The waiting page polls this. Answers { status: "pending" | "expired" |
- * "signed-in" }; on "signed-in" it also sets the session cookie.
+ * "unrecognised" | "signed-in" }; on "signed-in" it also sets the session
+ * cookie. On "unrecognised" it leaves the pending cookie alone so any other
+ * waiting tab of this browser also sees "unrecognised" instead of "expired";
+ * `pendingWhatsAppSignIn` ignores refused rows, so starting a new code
+ * replaces it cleanly.
  */
 export const POST = route(async (request: Request) => {
   const db = getDb();
@@ -18,6 +22,7 @@ export const POST = route(async (request: Request) => {
     headers.append("set-cookie", clearPendingWhatsAppCookieHeader());
     return json({ status: "signed-in" }, { headers });
   }
+  if (result.status === "unrecognised") return json({ status: "unrecognised" });
   // The code lets a tab tell when another tab of this browser replaced its code.
   if (result.status === "pending") return json({ status: "pending", code: result.code });
   // Expired. Leave the pending cookie alone: another tab may have just

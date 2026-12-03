@@ -56,15 +56,21 @@ test("removing a number from the parent list drops its like from the count", asy
   }
 });
 
-test("a WhatsApp number that isn't on the parent list sees why it can't like", async ({ page, context }) => {
+test("a signed-in WhatsApp number removed from the parent list sees why it can't like", async ({ page, context }) => {
   await signInAsParent(context, E2E_PHONES.visitor);
   await page.goto("/");
+  await expect(page.getByRole("status")).toContainText("Your WhatsApp number isn’t recognised as a current parent");
   await expect(page.getByText("Only listed parents signed in with WhatsApp can like.").first()).toBeVisible();
   await expect(page.getByText("Signed in with WhatsApp", { exact: true })).toBeVisible();
+
+  const id = await listingIdByName("Likeable Netball");
+  await page.goto(`/listings/${id}`);
+  await expect(page.getByRole("status")).toContainText("Your WhatsApp number isn’t recognised as a current parent");
 });
 
 test("an email sign-in can't like: parents use WhatsApp", async ({ page, context }, testInfo) => {
   await signInAs(context, `visitor-${who(testInfo)}@example.test`);
   await page.goto("/");
+  await expect(page.getByText("Your WhatsApp number isn’t recognised as a current parent")).toHaveCount(0);
   await expect(page.getByText("Only listed parents signed in with WhatsApp can like.").first()).toBeVisible();
 });

@@ -60,7 +60,7 @@ export async function finishSignInAction(form: FormData): Promise<void> {
   redirect(next);
 }
 
-function whatsAppPage(next: string, flag?: "waiting" | "expired" | "busy"): string {
+function whatsAppPage(next: string, flag?: "waiting" | "expired" | "busy" | "unrecognised"): string {
   const params = new URLSearchParams();
   if (next !== "/") params.set("next", next);
   if (flag) params.set(flag, "1");
@@ -75,7 +75,8 @@ export async function startWhatsAppAction(form: FormData): Promise<void> {
   const now = requestNow(h);
   const db = getDb();
   const jar = await cookies();
-  if (await pendingWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now)) redirect(whatsAppPage(next));
+  const existing = await pendingWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now);
+  if (existing && !existing.refused) redirect(whatsAppPage(next));
   let cookie: string;
   try {
     cookie = (await startWhatsAppSignIn(db, requesterAddress(h), now)).cookie;
@@ -96,6 +97,11 @@ export async function finishWhatsAppAction(form: FormData): Promise<void> {
   const now = requestNow(h);
   const result = await collectWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now);
   if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
+  // Leave the pending cookie alone on refusal so another waiting tab in the
+  // same browser also receives "unrecognised" instead of "expired";
+  // `pendingWhatsAppSignIn` ignores refused rows, so asking for a new code
+  // replaces it cleanly.
+  if (result.status === "unrecognised") redirect(whatsAppPage(next, "unrecognised"));
   if (result.status === "expired") {
     // The pending cookie stays: another tab may have just replaced it with
     // a new code. The waiting page's poll may have collected this one first.

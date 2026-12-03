@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as unlikeRoute, POST as likeRoute } from "@/app/api/listings/[id]/like/route";
+import { addAdmin, clearAdminPhone, setAdminPhone } from "@/lib/admin/admins";
 import { addAllowlistPhone, removeAllowlistPhone, replaceAllowlist } from "@/lib/admin/allowlist";
 import { viewerForEmail, viewerForPhoneHash } from "@/lib/auth/viewer";
 import { likedByLabel } from "@/lib/copy";
@@ -9,8 +10,10 @@ import { hashPhone } from "@/lib/phone";
 import { FICTIONAL_MOBILES } from "@/lib/seed";
 import { setupTestDb } from "./helpers/db";
 import {
+  ADMIN,
   addEntitlement,
   cookieFor,
+  makeAdmin,
   makeCategory,
   makeVisibleListing,
   NOW,
@@ -135,6 +138,27 @@ describe("likes", () => {
     await expect(likeListing(db.pool, await viewerFor(PARENT), hidden, NOW)).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  it("counts an admin's WhatsApp like by default and drops it if the admin number is cleared", async () => {
+    await makeAdmin(db.pool);
+    await addAdmin(db.pool, { email: ADMIN }, "second@example.test", PARENT);
+    const viewer = await viewerFor(PARENT);
+    expect(viewer.isApprovedParent).toBe(true);
+    await likeListing(db.pool, viewer, listing, NOW);
+    expect(await count(listing)).toBe(1);
+    // Adding the same number to the parent list doesn't double-count.
+    await allow(PARENT);
+    expect(await count(listing)).toBe(1);
+    // Removing from the parent list still counts while on admins.
+    await removeAllowlistPhone(db.pool, PARENT);
+    expect(await count(listing)).toBe(1);
+    // Clearing the admin phone stops counting it once off both lists.
+    await clearAdminPhone(db.pool, { email: ADMIN }, "second@example.test");
+    expect(await count(listing)).toBe(0);
+    // Setting it again restores the count.
+    await setAdminPhone(db.pool, { email: ADMIN }, "second@example.test", PARENT);
+    expect(await count(listing)).toBe(1);
   });
 
   it("never changes the order", async () => {
