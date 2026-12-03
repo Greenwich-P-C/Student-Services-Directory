@@ -27,6 +27,13 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    # typescript-eslint (via eslint-config-next) does not support TypeScript 7
+    # yet (typescript-eslint/typescript-eslint#10940), so lint fails. Drop this
+    # ignore once it does.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     groups:
       nextjs:
         patterns:
