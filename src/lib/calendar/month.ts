@@ -1,7 +1,6 @@
 import type { PublicListing } from "@/lib/listings/public";
-import { sampleCampSchedule } from "@/lib/listings/sample-camp-dates";
-import { addDays, dateSpan, mondayOf, shiftMonth, weekday } from "./dates";
-import { GOOSH_VACATION_CARE, gooshVacationCare, isGooshVacationCare } from "./goosh-vacation-care";
+import { campCalendarDetail, campCalendarEntries } from "./camp-entries";
+import { addDays, mondayOf, shiftMonth, weekday } from "./dates";
 import { DEFAULT_SCHOOL_CALENDAR, NSW_PUBLIC_HOLIDAYS, NSW_SCHOOL_DATES, schoolDay, termWeek } from "./school-dates";
 import { SCHOOL_EVENTS_PAGE, type SchoolEvent } from "./school-feed";
 
@@ -78,12 +77,11 @@ export function buildCalendarMonth(
   const withoutDates: PublicListing[] = [];
   for (const listing of includeActivities ? listings : []) {
     let scheduled = false;
-    const isGoosh = isGooshVacationCare(listing.website);
-    const href = isGoosh ? GOOSH_VACATION_CARE : `/listings/${listing.id}`;
-    const add = (day: string | null, detail: string) => {
+    const href = `/listings/${listing.id}`;
+    const add = (day: string | null, detail: string, eventHref = href) => {
       const cell = day ? days.get(day) : undefined;
       if (!cell) return;
-      cell.events.push({ kind: "activity", title: listing.name, detail, href });
+      cell.events.push({ kind: "activity", title: listing.name, detail, href: eventHref });
       scheduled = true;
     };
 
@@ -96,22 +94,18 @@ export function buildCalendarMonth(
       }
     }
 
-    if (isGoosh) {
-      for (const [day, activity] of gooshVacationCare) {
-        if (activity) add(day, `${activity} · 7am–6pm`);
+    const camp = listing.campSchedule?.ranges.length ? listing.campSchedule : undefined;
+    if (camp) {
+      const eventHref = camp.kind === "care" ? camp.href : undefined;
+      for (const { start, end, range } of campCalendarEntries(camp, first, addDays(next, -1))) {
+        const detail = campCalendarDetail(camp, range);
+        const last = range.kind === "window" ? start : end;
+        for (let date = start; date <= last; date = addDays(date, 1)) add(date, detail, eventHref);
       }
-      if (!scheduled) withoutDates.push(listing);
-      continue;
-    }
-
-    const camp = sampleCampSchedule(listing.sampleArtwork?.banner);
-    for (const { start, end = start, venue } of camp?.ranges ?? []) {
-      if (start >= next || end < first) continue;
-      const date = dateSpan(start, end);
-      add(start < first ? first : start, `Camp dates ${date}${venue ? `, ${venue}` : ""}`);
     }
 
     for (const cell of days.values()) {
+      if (camp?.kind === "care") break;
       if (listing.byAppointment || cell.events.some(event => event.kind === "public" || event.title === "Pupil-free day")) continue;
       const school = schoolDay(cell.date, calendar);
       const period = school.term ? "term" : school.holiday ? "holidays" : null;

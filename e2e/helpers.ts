@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 import pg from "pg";
+import { sessionCookieName } from "../src/lib/auth/cookies";
 import { createPhoneSession, createSession } from "../src/lib/auth/tokens";
 import { hashPhone } from "../src/lib/phone";
 import { E2E_DATABASE_URL, E2E_PHONES, PORT_DEFAULT, SCREENSHOT_DIR } from "./env";
@@ -12,20 +13,32 @@ export function db(): pg.Pool {
   return pool;
 }
 
+async function setSessionCookie(context: BrowserContext, secret: string): Promise<void> {
+  // Playwright derives Secure from the scheme when given a URL. Chromium
+  // accepts Secure cookies on loopback, so pass the host and path directly.
+  await context.addCookies([{
+    name: sessionCookieName({ NODE_ENV: "production" }),
+    value: secret,
+    domain: "127.0.0.1",
+    path: "/",
+    secure: true,
+    httpOnly: true,
+    sameSite: "Lax",
+  }]);
+}
+
 /** Sign in as `email` by creating a session row and setting its cookie. */
 export async function signInAs(context: BrowserContext, email: string): Promise<void> {
   const { secret } = await createSession(db(), email);
-  await context.addCookies([
-    { name: "ssd_session", value: secret, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
-  ]);
+  await setSessionCookie(context, secret);
 }
 
 /** Sign in as a parent with WhatsApp number `phone` by creating a session row and setting its cookie. */
 export async function signInAsParent(context: BrowserContext, phone: string): Promise<void> {
-  const { secret } = await createPhoneSession(db(), hashPhone(phone));
-  await context.addCookies([
-    { name: "ssd_session", value: secret, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
-  ]);
+  // As if a code was issued now: it takes the next proof sequence value.
+  const { rows } = await db().query<{ seq: string }>("SELECT nextval('whatsapp_proof_seq')::text AS seq");
+  const { secret } = await createPhoneSession(db(), hashPhone(phone), new Date(), rows[0]!.seq);
+  await setSessionCookie(context, secret);
 }
 
 /** This project's parent numbers. */

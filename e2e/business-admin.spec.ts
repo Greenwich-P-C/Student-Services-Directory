@@ -220,7 +220,7 @@ test("a business can't open another business's listing", async ({ page, context 
 
 test("admin pages are closed to non-admins", async ({ page, context }, testInfo) => {
   await page.goto("/admin");
-  await expect(page).toHaveURL(/\/sign-in\?next=%2Fadmin$/);
+  await expect(page).toHaveURL(/\/sign-in\/whatsapp\?next=%2Fadmin$/);
   await signInAs(context, `parent-${who(testInfo)}@example.test`);
   for (const path of ["/admin", "/admin/listings", "/admin/categories", "/admin/allowlist", "/admin/admins"]) {
     await page.goto(path);

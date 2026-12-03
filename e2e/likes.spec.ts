@@ -7,15 +7,16 @@ test("a listed parent likes and unlikes; the count follows", async ({ page, cont
   await signInAsParent(context, phones(testInfo).parent);
   const id = await listingIdByName("Likeable Netball");
   await page.goto(`/listings/${id}`);
-  const before = Number((await page.getByTestId("like-count").innerText()).match(/\d+/)![0]);
+  const count = page.getByTestId("like-count");
+  await expect(count).toHaveCount(0);
 
   await page.getByRole("button", { name: "Like Likeable Netball" }).click();
-  await expect(page.getByTestId("like-count")).toHaveText(`Liked by ${before + 1} ${before + 1 === 1 ? "parent" : "parents"}, including you`);
+  await expect(count).toHaveText("Liked by 1 parent, including you");
   await expect(page.getByRole("button", { name: /Liked\. Unlike/ })).toHaveAttribute("aria-pressed", "true");
   await capture(page, testInfo, "10-liked", "Signed-in parent: liked state with 'including you'");
 
   await page.getByRole("button", { name: /Liked\. Unlike/ }).click();
-  await expect(page.getByTestId("like-count")).toHaveText(`Liked by ${before} ${before === 1 ? "parent" : "parents"}`);
+  await expect(count).toHaveCount(0);
 });
 
 test("a listed parent can like and unlike directly from the browse directory", async ({ page, context }, testInfo) => {
@@ -24,14 +25,14 @@ test("a listed parent can like and unlike directly from the browse directory", a
   await page.goto("/");
   const card = page.locator(`#listing-${id}`);
   const count = card.getByTestId("like-count");
-  const before = Number((await count.innerText()).match(/\d+/)![0]);
+  await expect(count).toHaveCount(0);
 
   await card.getByRole("button", { name: "Like Likeable Netball" }).click();
-  await expect(count).toHaveText(`Liked by ${before + 1} ${before + 1 === 1 ? "parent" : "parents"}, including you`);
+  await expect(count).toHaveText("Liked by 1 parent, including you");
   await expect(card.getByRole("button", { name: /Liked\. Unlike/ })).toHaveAttribute("aria-pressed", "true");
 
   await card.getByRole("button", { name: /Liked\. Unlike/ }).click();
-  await expect(count).toHaveText(`Liked by ${before} ${before === 1 ? "parent" : "parents"}`);
+  await expect(count).toHaveCount(0);
 });
 
 test("removing a number from the parent list drops its like from the count", async ({ page, context }, testInfo) => {
@@ -55,15 +56,21 @@ test("removing a number from the parent list drops its like from the count", asy
   }
 });
 
-test("a WhatsApp number that isn't on the parent list sees why it can't like", async ({ page, context }) => {
+test("a signed-in WhatsApp number removed from the parent list sees why it can't like", async ({ page, context }) => {
   await signInAsParent(context, E2E_PHONES.visitor);
   await page.goto("/");
+  await expect(page.getByRole("status")).toContainText("Your WhatsApp number isn’t recognised as a current parent");
   await expect(page.getByText("Only listed parents signed in with WhatsApp can like.").first()).toBeVisible();
   await expect(page.getByText("Signed in with WhatsApp", { exact: true })).toBeVisible();
+
+  const id = await listingIdByName("Likeable Netball");
+  await page.goto(`/listings/${id}`);
+  await expect(page.getByRole("status")).toContainText("Your WhatsApp number isn’t recognised as a current parent");
 });
 
 test("an email sign-in can't like: parents use WhatsApp", async ({ page, context }, testInfo) => {
   await signInAs(context, `visitor-${who(testInfo)}@example.test`);
   await page.goto("/");
+  await expect(page.getByText("Your WhatsApp number isn’t recognised as a current parent")).toHaveCount(0);
   await expect(page.getByText("Only listed parents signed in with WhatsApp can like.").first()).toBeVisible();
 });

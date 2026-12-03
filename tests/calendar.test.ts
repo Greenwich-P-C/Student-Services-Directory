@@ -3,7 +3,7 @@ import { parseSchoolFeed } from "@/lib/calendar/school-feed";
 import { currentOrNextSchoolBreak, schoolDay, termWeek } from "@/lib/calendar/school-dates";
 import { buildHolidaySchedule } from "@/lib/calendar/holiday-schedule";
 import { buildCalendarMonth } from "@/lib/calendar/month";
-import { GOOSH_VACATION_CARE } from "@/lib/calendar/goosh-vacation-care";
+import { seedCampSchedules } from "@/lib/calendar/camp-store";
 import { applyCalendarEventEdits, loadCalendarEventEdits, loadSchoolCalendar, removePcEvent, saveCalendarTerm, savePcEvent,
   setCalendarPupilFree, setImportedEventHidden } from "@/lib/calendar/store";
 import { searchPublicListings } from "@/lib/listings/public";
@@ -99,12 +99,13 @@ describe("school and activities calendar", () => {
     const unknown = await makeVisibleListing(db.pool, sport, {
       name: "Holiday appointments", byAppointment: true, sessions: [sessionInput({ period: "holidays" })],
     });
+    await seedCampSchedules(db.pool);
     const listings = await searchPublicListings(db.pool, { period: "holidays" }, NOW);
     const schoolBreak = currentOrNextSchoolBreak("2026-11-29")!;
     const schedule = buildHolidaySchedule(schoolBreak, listings, { period: "holidays" });
     const events = schedule.weeks.flatMap(week => week.entries);
     expect(events[0]).toMatchObject({ source: { listingId: camp }, start: "2026-12-18", end: "2026-12-18" });
-    expect(events[0]?.detail).toMatch(/^Camp dates Mon 14\s*–\s*Fri 18 Dec$/);
+    expect(events[0]?.detail).toMatch(/^Published camp dates Mon 14\s*–\s*Fri 18 Dec$/);
     const days = schedule.weeks.flatMap(week => week.dates);
     expect(days).toContainEqual(expect.objectContaining({ date: "2026-12-25", publicHoliday: "Christmas Day" }));
     expect(events.some(event => event.title === "Christmas Day")).toBe(false);
@@ -118,6 +119,15 @@ describe("school and activities calendar", () => {
     expect(events.some(event => event.title === "Pupil-free day")).toBe(false);
     expect(events.some(event => event.end > "2027-02-02" || event.start < "2026-12-18")).toBe(false);
     expect(schedule.undated.map(listing => listing.id)).toEqual([unknown]);
+
+    const weeklyListing = listings.find(listing => listing.id === weekly)!;
+    const clearedSchedule = { ...weeklyListing, campSchedule: { kind: "camp", ranges: [] } } as const;
+    const weeklyEvents = buildHolidaySchedule(schoolBreak, [clearedSchedule], { period: "holidays" }).weeks.flatMap(week => week.entries);
+    expect(weeklyEvents).toContainEqual(expect.objectContaining({ start: "2027-01-15", detail: "Usual session 3:30–4:30pm" }));
+    const monthlyDays = buildCalendarMonth("2027-01", [clearedSchedule], [], "all", true).weeks.flatMap(week => week.days);
+    expect(monthlyDays.find(day => day.date === "2027-01-15")?.events).toContainEqual(
+      expect.objectContaining({ title: "Holiday Fridays", detail: "Usual session 15:30–16:30" }),
+    );
   });
 
   it("maps the 2027 GOOSH holiday listing through the final pupil-free day", async () => {
@@ -125,16 +135,18 @@ describe("school and activities calendar", () => {
     const id = await makeVisibleListing(db.pool, category, {
       name: "GOOSH Vacation Care", website: "https://www.greenwichoshc.com.au/vacation-care?source=directory", sessions: [sessionInput({ period: "holidays" })],
     });
+    await seedCampSchedules(db.pool);
+    const gooshHref = "https://greenwichoshc.com.au/";
     const listings = (await searchPublicListings(db.pool, { period: "holidays" }, NOW)).filter(listing => listing.id === id);
     expect(listings).toHaveLength(1);
     const schoolBreak = currentOrNextSchoolBreak("2026-11-29")!;
     const schedule = buildHolidaySchedule(schoolBreak, listings, { period: "holidays" });
     const care = schedule.weeks.flatMap(week => week.entries).filter(event => event.source.kind === "care");
-    expect(care.filter(event => event.title !== "GOOSH closed")).toHaveLength(16);
+    expect(care.filter(event => !event.summaryOnly)).toHaveLength(16);
     expect(new Set(care.map(event => event.source.listingId))).toEqual(new Set([id]));
-    expect(care[0]).toMatchObject({ source: { href: GOOSH_VACATION_CARE }, start: "2027-01-11", title: "GOOSH · Wheels Day", detail: "Vacation care, 7am–6pm" });
-    expect(care.find(event => event.start === "2027-01-26")).toMatchObject({ title: "GOOSH closed", detail: "Australia Day" });
-    expect(care.at(-1)).toMatchObject({ start: "2027-02-02", title: "GOOSH · Remote Control Cars" });
+    expect(care[0]).toMatchObject({ source: { href: gooshHref }, start: "2027-01-11", title: "GOOSH Vacation Care", detail: "Vacation care Mon, 11 Jan · Wheels Day · 7am–6pm" });
+    expect(care.find(event => event.start === "2027-01-26")).toMatchObject({ summaryOnly: true, detail: "Closed Tue, 26 Jan · Australia Day" });
+    expect(care.at(-1)).toMatchObject({ start: "2027-02-02", detail: "Vacation care Tue, 2 Feb · Remote Control Cars · 7am–6pm" });
     expect(schedule.undated).toEqual([]);
     const emptySchedule = buildHolidaySchedule(schoolBreak, [], { period: "holidays", category: category + 1 });
     expect(emptySchedule.weeks.flatMap(week => week.entries).some(event => event.source.kind === "care")).toBe(false);
@@ -144,9 +156,11 @@ describe("school and activities calendar", () => {
     const month = buildCalendarMonth("2027-01", listings, [], "all", true);
     const days = month.weeks.flatMap(week => week.days);
     expect(days.find(day => day.date === "2027-01-11")?.events).toContainEqual(expect.objectContaining({
-      kind: "activity", href: GOOSH_VACATION_CARE, detail: "Wheels Day · 7am–6pm",
+      kind: "activity", href: gooshHref, detail: "Vacation care 11 Jan · Wheels Day · 7am–6pm",
     }));
-    expect(days.find(day => day.date === "2027-01-26")?.events.some(event => event.kind === "activity")).toBe(false);
+    expect(days.find(day => day.date === "2027-01-26")?.events).toContainEqual(expect.objectContaining({
+      kind: "activity", detail: "Closed 26 Jan · Australia Day",
+    }));
   });
 
   it("edits local P&C events and suppresses imported occurrences by date and title", async () => {

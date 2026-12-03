@@ -2,8 +2,9 @@
 
 School families can browse local activities and services. A P&C admin reviews
 listings and edits. Parents on the P&C's list sign in with WhatsApp and can like
-listings. Businesses and admins sign in with a link sent by email. The P&C does
-not endorse or verify providers.
+listings. P&C admins sign in with WhatsApp too, with an emailed link as a
+backup. Businesses sign in with a link sent by email. The P&C does not endorse
+or verify providers.
 
 The source is available to read on GitHub. See [LICENSE](LICENSE) for the
 copyright terms and [SECURITY.md](SECURITY.md) for private vulnerability reports.
@@ -190,6 +191,24 @@ Set these in the Vercel project's environment settings.
 | `CRON_SECRET` | Secret for the scheduled school-year sync. |
 | `ROBOTS_ALLOW_INDEX` | Set to `false` for a rehearsal. |
 
+### Restore and verify email sign-in
+
+Check the latest `[email] Resend failed` entry in the production Vercel logs.
+It includes the provider status and redacts addresses. In Resend, check the
+sending domain in `MAGIC_LINK_FROM`. Publish the exact DKIM and return-path
+records shown for that domain in GoDaddy, then verify it in Resend. Keep the
+existing Google Workspace MX records. If the sender or its key needs changing,
+update the production Vercel settings and redeploy the currently serving
+revision with the new mail settings.
+
+Request a link from `/sign-in/email` to a P&C-controlled test mailbox. Open
+the link and confirm sign-in works. Use that mailbox for a lightweight
+delivery check and alert on either a failed request or a missing message.
+An hourly check uses up to 24 of the 60 magic links available each UTC day.
+
+The change to `__Host-` cookies requires existing users to sign in again.
+Verify production email sign-in before deploying the cookie change.
+
 ### Deploy to production
 
 1. Merge the PR into protected `main` once it is up to date, its review
@@ -262,14 +281,18 @@ of requests can't use up the notification allowance. Raise
 
 ### WhatsApp sign-in
 
-A parent asks for a six-character code. The site shows a `wa.me` link that opens
+Signing in starts a six-character code at once (the page submits itself; without
+JavaScript the person presses "Get a sign-in code"). The site shows a `wa.me` link that opens
 WhatsApp with "Sign me in to the directory: ABC-DEF" typed in. Computers also
 get the link as a QR code, drawn on the server, to scan with a phone. Touch
 devices get only the button. When the parent sends the message, Meta posts it
 to `/api/whatsapp/webhook` with the sender's number. The app hashes the number,
-matches the code to the waiting browser and signs that browser in. Codes last
-10 minutes and work once. The waiting page checks every three seconds, and an
-"I've sent it" button does the same without JavaScript.
+matches the code to the waiting browser and signs that browser in if the number
+is on the parent allowlist or set on an admin entry; an unrecognised number is
+refused with a message on the sign-in page (and a matching WhatsApp reply when
+replies are enabled) without opening a session. Codes last 10 minutes and work
+once. The waiting page checks every three seconds, and an "I've sent it" button
+does the same without JavaScript.
 
 Messages people send to a business are free. The optional reply is a
 free-form service message sent inside the 24-hour window the parent's own
@@ -286,6 +309,25 @@ Each IP address can have 30 codes waiting at once, so parents sharing school
 Wi-Fi can still sign in. New codes stop while 5,000 sign-ins started in the
 last 10 minutes are still stored; a finished sign-in deletes its row. The
 sign-in table stores a keyed hash of the address, never the address itself.
+
+Admins sign in the same way. The Admins page holds a WhatsApp number for each
+admin, stored only as a keyed hash. A sign-in from that number opens the admin
+console as that admin, counts them as a parent for liking listings by default,
+and admin writes record the admin's email as before.
+Only a session whose code was issued after the number was set gets admin rights.
+Both events take values from one database sequence (`whatsapp_proof_seq`:
+`auth_sessions.phone_proof_seq` against `admins.phone_set_seq`), and setting a
+number briefly holds back new codes, so the order is exact. An older parent
+session for the number, a code sent earlier but collected later, or a session
+from before the number was changed or cleared, stays ordinary: that admin signs
+out and in again. The main sign-in page shows only
+WhatsApp. Providers, and admins who can't use WhatsApp, sign in by email at
+`/sign-in/email`.
+
+A code signs in whichever browser showed it, so someone who persuades an admin
+to send a code they supplied gets an admin session. The owner accepted that
+risk (2 December 2026); the code page tells people to send only a code shown on
+their own screen.
 
 The parent list holds phone numbers. An admin replaces it on the Parent
 allowlist page from the family form's CSV export or a pasted list of the P&C

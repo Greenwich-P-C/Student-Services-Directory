@@ -3,6 +3,7 @@ import {
   inboundTextMessages,
   recordWhatsAppMessage,
   sendSignInConfirmation,
+  sendUnrecognisedReply,
   validWebhookSignature,
 } from "@/lib/auth/whatsapp";
 import { getDb } from "@/lib/db/pool";
@@ -59,11 +60,12 @@ export async function POST(request: Request): Promise<Response> {
     // freshness check in recordWhatsAppMessage can't run, so ignore it.
     if (!message.sentAt) continue;
     const outcome = await recordWhatsAppMessage(db, message);
-    if (outcome !== "matched") continue;
+    if (outcome !== "matched" && outcome !== "unrecognised") continue;
     try {
-      await sendSignInConfirmation(db, message.from);
+      if (outcome === "matched") await sendSignInConfirmation(db, message.from);
+      else await sendUnrecognisedReply(db, message.from);
     } catch (error) {
-      // The sign-in already worked; a failed courtesy reply mustn't make Meta retry it.
+      // The message is already recorded; a failed courtesy reply mustn't make Meta retry it.
       console.error(error);
     }
   }

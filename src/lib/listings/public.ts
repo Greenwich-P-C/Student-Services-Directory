@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readCampSchedule, type CampScheduleRow } from "@/lib/calendar/camp-store";
 import type { Queryable } from "@/lib/db/pool";
 import {
   BY_APPOINTMENT_LABEL,
@@ -13,6 +14,7 @@ import type { BrowseFilters } from "./browse-params";
 import { TRANSPORTS, YEAR_LEVEL_MAX, YEAR_LEVEL_MIN, type Period, type Transport } from "./input";
 import { sampleArtwork } from "./sample-artwork";
 import { readRegistration, type RegistrationColumns, type RegistrationWindow } from "./registration";
+import type { CampSchedule } from "./sample-camp-dates";
 
 export const browseFiltersSchema = z
   .object({
@@ -73,6 +75,7 @@ export interface PublicListing {
   bannerMediaId: string | null;
   tileMediaId: string | null;
   sampleArtwork?: ReturnType<typeof sampleArtwork>;
+  campSchedule?: CampSchedule;
   abn: string | null;
   notForProfit: boolean;
   /** Null when the provider didn't state year levels. */
@@ -87,7 +90,7 @@ export interface PublicListing {
   sessions: PublicSession[];
 }
 
-interface ListingRow extends RegistrationColumns {
+interface ListingRow extends RegistrationColumns, CampScheduleRow {
   id: string;
   revision_id: string;
   owner_email: string;
@@ -133,6 +136,7 @@ const SELECT_LISTINGS = `
   SELECT l.id, r.id AS revision_id, b.email AS owner_email, r.name, r.category_id, c.name AS category_name, r.description,
          r.area, r.contact_email, r.contact_phone, r.website, r.logo_id, r.logo_media_id, r.banner_media_id, r.tile_media_id, r.abn, r.not_for_profit,
          r.year_min, r.year_max, r.by_appointment,
+         camp.kind, camp.href, camp.link_label, camp.hours, camp.ranges,
          to_char(r.registration_opens_on, 'YYYY-MM-DD') AS registration_opens_on,
          to_char(r.registration_closes_on, 'YYYY-MM-DD') AS registration_closes_on, r.registration_url,
          -- Featured when an active free Featured grant exists (admin-only) or
@@ -143,12 +147,14 @@ const SELECT_LISTINGS = `
                AND e.revoked_at IS NULL
                AND (e.basis = 'free' OR (e.basis = 'paid' AND r.tier = 'premium'))) AS featured,
          (SELECT count(*)::int FROM likes k
-            JOIN allowlist_phones a ON a.phone_hash = k.phone_hash
-           WHERE k.listing_id = l.id) AS like_count
+           WHERE k.listing_id = l.id
+             AND (EXISTS (SELECT 1 FROM allowlist_phones a WHERE a.phone_hash = k.phone_hash)
+                  OR EXISTS (SELECT 1 FROM admins ad WHERE ad.phone_hash = k.phone_hash))) AS like_count
     FROM listings l
     JOIN listing_revisions r ON r.id = l.live_revision_id
     JOIN businesses b ON b.id = l.business_id
     JOIN categories c ON c.id = r.category_id
+    LEFT JOIN listing_camp_schedules camp ON camp.listing_id = l.id
    WHERE ${VISIBLE}`;
 
 /** Within a category: Featured alphabetically, then the rest alphabetically. Likes never count. */
@@ -311,6 +317,7 @@ async function attachSessions(db: Queryable, rows: ListingRow[]): Promise<Public
     bannerMediaId: r.banner_media_id,
     tileMediaId: r.tile_media_id,
     sampleArtwork: sampleArtwork(r.owner_email, r.name),
+    campSchedule: readCampSchedule(r),
     abn: r.abn,
     notForProfit: r.not_for_profit,
     yearMin: r.year_min,

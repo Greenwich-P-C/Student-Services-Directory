@@ -7,7 +7,7 @@ import { formatAbn } from "@/lib/copy";
 import { periodLabel, sessionMatches, sessionWhen } from "@/lib/listings/browse-params";
 import type { BrowseFilters, PublicListing } from "@/lib/listings/public";
 import { formatRegistrationDate, registrationStatus } from "@/lib/listings/registration";
-import { upcomingSampleCampDates } from "@/lib/listings/sample-camp-dates";
+import { upcomingCampDates } from "@/lib/listings/sample-camp-dates";
 import { isMappableVenue, UNSTATED_SAMPLE_VENUE } from "@/lib/listings/session-location";
 import { STATIC_ARTWORK_VERSION } from "@/lib/public-paths";
 
@@ -109,19 +109,14 @@ export interface LikeState {
   liked: boolean;
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}
-
 /** Allow clean line breaks after slashes and dots (e.g. "Greenwich/Wollstonecraft", "(learnmusicatschool.com.au)") without changing innerText. */
 function formatListingName(name: string) {
   if (!name.includes("/") && !name.includes(".")) return name;
   return name.split(/([/.])/).flatMap((part, i) => (part === "/" || part === "." ? [part, <wbr key={i} />] : [part]));
 }
+
+const CAMP_DATE_PREVIEW_LIMIT = 3;
+const CAMP_NOTE_PREVIEW_LIMIT = 2;
 
 export function ListingCard({
   listing,
@@ -161,14 +156,13 @@ export function ListingCard({
     : listing.sampleArtwork?.tile && listing.sampleArtwork?.banner
       ? `/listing-artwork/tiles/${listing.sampleArtwork.banner}.webp?v=${v}`
       : null;
-  const splitArtwork = Boolean(!detailed && singleton && listing.featured && tileSrc);
+  const splitLayout = !detailed && singleton;
   const bannerSizes = detailed
     ? "(max-width: 780px) calc(100vw - 32px), 748px"
-    : splitArtwork
-      ? "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) 46vw, 440px"
-      : "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) calc(50vw - 32px), (max-width: 1359px) 495px, 360px";
+    : splitLayout
+      ? "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) 36vw, 380px"
+      : "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) calc(50vw - 32px), 495px";
   const eagerBanner = priority || detailed;
-  const hasContact = listing.website || listing.contactEmail || listing.contactPhone;
   const detailHref = back && back !== "/" ? `/listings/${listing.id}?from=${encodeURIComponent(back)}` : `/listings/${listing.id}`;
   const sessions = listing.sessions
     .map((session) => ({
@@ -177,23 +171,44 @@ export function ListingCard({
       location: session.location === UNSTATED_SAMPLE_VENUE ? "" : session.location,
     }))
     .filter(({ session, when, location }) => when || location || session.period || session.transport !== "none");
-  const camp = sessions.some(({ session }) => session.period === "holidays" || session.period === "both")
-    ? upcomingSampleCampDates(listing.sampleArtwork?.banner, today, { weekdays: filters.period === "holidays" })
-    : undefined;
+  const camp = upcomingCampDates(listing.campSchedule, today, { weekdays: filters.period === "holidays" });
+  const campLabels = detailed ? camp?.labels : camp?.labels.slice(0, CAMP_DATE_PREVIEW_LIMIT);
+  const campNotes = detailed ? camp?.notes : camp?.notes.slice(0, CAMP_NOTE_PREVIEW_LIMIT);
+  const hasMoreCampInfo = !detailed && camp && (
+    camp.labels.length > CAMP_DATE_PREVIEW_LIMIT || camp.notes.length > CAMP_NOTE_PREVIEW_LIMIT
+  );
   const registration = listing.registration;
   const status = registration ? registrationStatus(registration, today) : null;
+  const phoneHref = listing.contactPhone ? `tel:${listing.contactPhone.replace(/[^\d+]/g, "")}` : null;
+  const emailHref = listing.contactEmail ? `mailto:${listing.contactEmail}` : null;
+  const providerAction = registration
+    ? { href: registration.url, label: status === "open" ? "Register with the club" : "Club registration details" }
+    : listing.campSchedule?.href
+      ? {
+          href: listing.campSchedule.href,
+          label: listing.campSchedule.linkLabel ?? (listing.campSchedule.kind === "care" ? "See vacation care details" : "See dates and book"),
+        }
+      : listing.website
+        ? { href: listing.website, label: "Visit provider" }
+        : null;
+  const contactAction = detailed && !providerAction
+    ? emailHref ? { href: emailHref, label: "Email provider" } : phoneHref ? { href: phoneHref, label: `Call ${listing.contactPhone}` } : null
+    : null;
+  const showEmail = detailed && emailHref && contactAction?.href !== emailHref;
+  const showPhone = detailed && phoneHref && contactAction?.href !== phoneHref;
+  const detailedWebsite = detailed && listing.website !== providerAction?.href ? listing.website : null;
 
   return (
     <article
       id={`listing-${listing.id}`}
-      className={`card${listing.featured ? " card-paid" : ""}${detailed ? " card-detail" : " card-browse"}${splitArtwork ? " card-split" : ""}`}
+      className={`card${listing.featured ? " card-paid" : ""}${detailed ? " card-detail" : " card-browse"}${splitLayout ? " card-split" : ""}`}
       aria-labelledby={nameId}
       data-testid="listing-card"
     >
       {bannerSrc && (
         <div className="banner-wrap">
           <picture>
-            {splitArtwork && tileSrc && (
+            {splitLayout && tileSrc && (
               <source
                 media="(min-width: 768px)"
                 srcSet={tileSrc}
@@ -217,7 +232,7 @@ export function ListingCard({
           </picture>
         </div>
       )}
-      {!bannerSrc && splitArtwork && tileSrc && (
+      {!bannerSrc && splitLayout && tileSrc && (
         <div className="banner-wrap banner-wrap-tile-only">
           <picture>
             <img
@@ -236,7 +251,7 @@ export function ListingCard({
       )}
       {!bannerSrc && !detailed && (
         <div
-          className={`listing-poster${splitArtwork && tileSrc ? " listing-poster-mobile-only" : ""}`}
+          className={`listing-poster${splitLayout && tileSrc ? " listing-poster-mobile-only" : ""}`}
           aria-hidden="true"
         >
           <ListingLogo listing={listing} />
@@ -295,20 +310,23 @@ export function ListingCard({
             {registration.closesOn && (
               <span>{status === "closed" ? "Closed" : "Closes"} <time dateTime={registration.closesOn}>{formatRegistrationDate(registration.closesOn)}</time></span>
             )}
-            <a href={registration.url} rel="noopener nofollow" target="_blank" data-analytics-provider={listing.id}>
-              {status === "open" ? "Register with the club" : "Club registration details"}
-            </a>
           </div>
         )}
 
         {camp && (
           <div className="camp-dates" aria-label="Upcoming camp dates" role="group">
             <div className="camp-date-label"><DirectoryIcon name="calendar" /> Camp dates</div>
-            <ul>
-              {camp.labels.map((label) => <li key={label}>{label}</li>)}
-            </ul>
-            {camp.notes.map((note) => <span key={note}>{note}</span>)}
-            <a href={camp.href} rel="noopener nofollow" target="_blank" data-analytics-provider={listing.id}>{camp.linkLabel}</a>
+            {campLabels?.length ? (
+              <ul>
+                {campLabels.map((label) => <li key={label}>{label}</li>)}
+              </ul>
+            ) : null}
+            {campNotes?.map((note) => <span key={note}>{note}</span>)}
+            {hasMoreCampInfo && (
+              <Link href={detailHref} prefetch={false}>
+                See all camp dates<span className="sr-only"> for {listing.name}</span>
+              </Link>
+            )}
           </div>
         )}
 
@@ -353,7 +371,7 @@ export function ListingCard({
           </ul>
         )}
 
-        {(listing.abn || hasContact) && (
+        {(listing.abn || detailedWebsite || showEmail || showPhone) && (
           <dl className="facts">
             {listing.abn && (
               <div>
@@ -361,23 +379,17 @@ export function ListingCard({
                 <dd>{formatAbn(listing.abn)}</dd>
               </div>
             )}
-            {hasContact && (
+            {(detailedWebsite || showEmail || showPhone) && (
               <div>
                 <dt className="contact-label"><DirectoryIcon name="contact" /> Contact</dt>
                 <dd className="contact-links">
-                  {listing.website && (
-                    <a href={listing.website} rel="noopener nofollow" target="_blank" data-analytics-provider={listing.id}>
-                      {hostOf(listing.website)}
+                  {detailedWebsite && (
+                    <a href={detailedWebsite} rel="noopener nofollow" target="_blank" data-analytics-provider={listing.id}>
+                      Provider website<span className="sr-only"> for {listing.name} (opens in a new tab)</span>
                     </a>
                   )}
-                  {listing.contactEmail && (
-                    <a href={`mailto:${listing.contactEmail}`}>{listing.contactEmail}</a>
-                  )}
-                  {listing.contactPhone && (
-                    <a href={`tel:${listing.contactPhone.replace(/[^\d+]/g, "")}`}>
-                      {listing.contactPhone}
-                    </a>
-                  )}
+                  {showEmail && <a href={emailHref}>{listing.contactEmail}</a>}
+                  {showPhone && <a href={phoneHref}>{listing.contactPhone}</a>}
                 </dd>
               </div>
             )}
@@ -387,34 +399,40 @@ export function ListingCard({
         {!detailed && listing.description && <p className="desc">{listing.description}</p>}
 
         <div className="card-foot">
-          <span className="likes" data-testid="like-count">
-            <Heart filled={listing.likeCount > 0} />
-            {listing.labels.likes}
-            {/* Only while the viewer's own like counts (they're on the parent list). */}
-            {like.liked && like.canLike ? ", including you" : ""}
-          </span>
-          {!like.signedIn ? (
-            <Link className="like" href={`/sign-in/whatsapp?next=${encodeURIComponent(back)}`} prefetch={false}>
-              <Heart filled={false} />
-              Sign in to like
+          {providerAction ? (
+            <a className="btn btn-small" href={providerAction.href} rel="noopener nofollow" target="_blank" data-analytics-provider={listing.id}>
+              {providerAction.label}<span className="sr-only"> for {listing.name} (opens in a new tab)</span>
+            </a>
+          ) : contactAction ? (
+            <a className="btn btn-small" href={contactAction.href}>{contactAction.label}</a>
+          ) : !detailed && (
+            <Link className="btn btn-small" href={detailHref} prefetch={false}>
+              View activity details<span className="sr-only"> for {listing.name}</span>
             </Link>
-          ) : like.liked ? (
-            <form action={likeAction} className="inline-form">
-              <input type="hidden" name="listingId" value={listing.id} />
-              <input type="hidden" name="intent" value="unlike" />
-              <input type="hidden" name="back" value={back} />
-              <LikeSubmitButton liked listingName={listing.name} />
-            </form>
-          ) : like.canLike ? (
-            <form action={likeAction} className="inline-form">
-              <input type="hidden" name="listingId" value={listing.id} />
-              <input type="hidden" name="intent" value="like" />
-              <input type="hidden" name="back" value={back} />
-              <LikeSubmitButton liked={false} listingName={listing.name} />
-            </form>
-          ) : (
-            <span className="like-note">Only listed parents signed in with WhatsApp can like.</span>
           )}
+          <div className="card-reaction">
+            {listing.likeCount > 0 && (
+              <span className="likes" data-testid="like-count">
+                <Heart filled />
+                {listing.labels.likes}{like.liked && like.canLike ? ", including you" : ""}
+              </span>
+            )}
+            {!like.signedIn ? (
+              <Link className="like" href={`/sign-in/whatsapp?next=${encodeURIComponent(back)}`} prefetch={false}>
+                <Heart filled={false} />
+                Sign in to like
+              </Link>
+            ) : like.liked || like.canLike ? (
+              <form action={likeAction} className="inline-form">
+                <input type="hidden" name="listingId" value={listing.id} />
+                <input type="hidden" name="intent" value={like.liked ? "unlike" : "like"} />
+                <input type="hidden" name="back" value={back} />
+                <LikeSubmitButton liked={like.liked} listingName={listing.name} />
+              </form>
+            ) : (
+              <span className="like-note">Only listed parents signed in with WhatsApp can like.</span>
+            )}
+          </div>
         </div>
       </div>
     </article>

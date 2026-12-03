@@ -23,6 +23,8 @@ export interface BrowseFilters {
   period?: "term" | "holidays";
 }
 
+type DirectoryFilters = BrowseFilters & { startBy?: string };
+
 export const DAYS = [
   { key: "mon", n: 1, short: "Mon", long: "Monday" },
   { key: "tue", n: 2, short: "Tue", long: "Tuesday" },
@@ -35,7 +37,7 @@ export const DAYS = [
 
 export const TIME_PRESETS = [
   { key: "morning", from: "07:00", to: "12:00", label: "Morning 7am–12pm" },
-  { key: "after-school", from: "15:00", to: "17:00", label: "After school 3–5pm" },
+  { key: "after-school", from: "15:00", to: "17:00", label: "After school starts 3–5pm" },
   { key: "evening", from: "17:00", to: "19:00", label: "Evening 5–7pm" },
 ] as const;
 
@@ -64,11 +66,27 @@ export interface BrowseSelection {
 
 export const SELECTION_KEYS = ["category", "day", "time", "transport", "year", "period"] as const;
 export type SelectionKey = (typeof SELECTION_KEYS)[number];
+export const FILTER_FORM_BASELINE = "filterFrom";
 
 type Params = Record<string, string | string[] | undefined>;
 
+export function withPeriod(selection: BrowseSelection, period: BrowseSelection["period"]): BrowseSelection {
+  const next = { ...selection };
+  if (period === undefined) delete next.period;
+  else next.period = period;
+  if (period === "holidays" || (period === undefined && selection.period === "term")) delete next.day;
+  return next;
+}
+
+export function removeFilter(selection: BrowseSelection, key: SelectionKey): BrowseSelection {
+  if (key === "period") return withPeriod(selection, undefined);
+  const next = { ...selection };
+  delete next[key];
+  return next;
+}
+
 /** Read the URL. A repeated or unknown value is an error, never a silent guess. */
-export function readSelection(params: Params): { selection: BrowseSelection; error?: string } {
+export function readSelection(params: Params, changedControl?: string): { selection: BrowseSelection; error?: string } {
   const selection: BrowseSelection = {};
   for (const key of SELECTION_KEYS) {
     const raw = params[key];
@@ -118,18 +136,30 @@ export function readSelection(params: Params): { selection: BrowseSelection; err
       }
     }
   }
-  return { selection };
+  const baseline = params[FILTER_FORM_BASELINE];
+  const [previousPeriod, previousDay] = typeof baseline === "string" ? baseline.split(":") : [];
+  // A native GET or pre-hydration edit carries the schedule that was rendered.
+  // From holidays, a submitted weekday is new. From term or all activities,
+  // an explicit holiday choice takes precedence over a pending weekday.
+  const pickedDay = changedControl === "day" || (
+    changedControl === undefined && typeof baseline === "string" &&
+    (previousPeriod === "holidays" || (selection.period !== "holidays" && selection.day !== previousDay))
+  );
+  const period = selection.day && pickedDay ? "term" : selection.period;
+  if (period === undefined && previousPeriod === "term") delete selection.day;
+  return { selection: withPeriod(selection, period) };
 }
 
-export function selectionToFilters(selection: BrowseSelection): BrowseFilters {
+export function selectionToFilters(selection: BrowseSelection): DirectoryFilters {
   const time = TIME_PRESETS.find((t) => t.key === selection.time);
-  const filters: BrowseFilters = {};
+  const filters: DirectoryFilters = {};
   if (selection.category !== undefined) filters.category = selection.category;
   const weekday = DAYS.find((d) => d.key === selection.day)?.n;
   if (weekday !== undefined) filters.weekday = weekday;
   if (time) {
     filters.from = time.from;
-    filters.to = time.to;
+    if (time.key === "after-school") filters.startBy = time.to;
+    else filters.to = time.to;
   }
   if (selection.transport !== undefined) filters.transport = selection.transport;
   if (selection.year !== undefined) filters.yearLevel = selection.year;
@@ -139,10 +169,10 @@ export function selectionToFilters(selection: BrowseSelection): BrowseFilters {
 
 /** A browse URL for this selection, optionally without one filter. */
 export function selectionHref(selection: BrowseSelection, without?: SelectionKey): string {
+  const next = without ? removeFilter(selection, without) : selection;
   const params = new URLSearchParams();
   for (const key of SELECTION_KEYS) {
-    if (key === without) continue;
-    const value = selection[key];
+    const value = next[key];
     if (value === undefined) continue;
     params.set(key, key === "year" ? (value === 0 ? "K" : String(value)) : String(value));
   }
@@ -178,45 +208,41 @@ export function chipLabel(key: SelectionKey, selection: BrowseSelection, categor
 
 /**
  * Whether one session is the reason a listing matched the session filters.
- * Mirrors the SQL in searchPublicListings: transport and term/holidays must
- * match the session; weekday and time must too, unless the listing is by
- * appointment.
+ * Transport and term/holidays must match the session; weekday and time must
+ * too, unless the listing is by appointment. After school bounds the start
+ * time. Explicit time windows keep the same semantics as searchPublicListings.
  */
-export function sessionMatches(listing: PublicListing, session: PublicSession, filters: BrowseFilters): boolean {
-  const hasSessionFilter =
-    filters.transport || filters.period || filters.weekday !== undefined || filters.from || filters.to;
-  if (!hasSessionFilter) return false;
+export function sessionMatches(listing: PublicListing, session: PublicSession, filters: DirectoryFilters): boolean {
+  if (!hasSessionFilter(filters)) return false;
   if (filters.transport && session.transport !== filters.transport) return false;
   if (filters.period && session.period !== filters.period && session.period !== "both") return false;
   if (listing.byAppointment) return true;
   if (filters.weekday !== undefined && session.weekday !== filters.weekday) return false;
   if (filters.from && (session.startTime === null || session.startTime < filters.from)) return false;
+  if (filters.startBy && (session.startTime === null || session.startTime > filters.startBy)) return false;
   if (filters.to && (session.endTime === null || session.endTime > filters.to)) return false;
   return true;
 }
 
+function hasSessionFilter(filters: DirectoryFilters): boolean {
+  return filters.weekday !== undefined || Boolean(filters.transport || filters.period || filters.from || filters.to || filters.startBy);
+}
+
 /**
- * Pure client/server mirror of `filterClauses` in `src/lib/listings/public.ts`.
- * Session filters must all hold on ONE session row; by-appointment listings match
- * any weekday or time window while still requiring one session matching transport/period.
+ * Session filters must all hold on one session. By-appointment listings match
+ * any weekday or time while still requiring a session matching transport/period.
  */
-export function listingMatchesFilters(listing: PublicListing, filters: BrowseFilters): boolean {
+export function listingMatchesFilters(listing: PublicListing, filters: DirectoryFilters): boolean {
   if (filters.category !== undefined && listing.category.id !== filters.category) return false;
   if (filters.yearLevel !== undefined) {
     if (listing.yearMin === null || listing.yearMax === null) return false;
     if (filters.yearLevel < listing.yearMin || filters.yearLevel > listing.yearMax) return false;
   }
-  const hasSessionFilter =
-    Boolean(filters.transport) ||
-    Boolean(filters.period) ||
-    filters.weekday !== undefined ||
-    Boolean(filters.from) ||
-    Boolean(filters.to);
-  if (!hasSessionFilter) return true;
+  if (!hasSessionFilter(filters)) return true;
   return listing.sessions.some((session) => sessionMatches(listing, session, filters));
 }
 
-export function filterListings(listings: PublicListing[], filters: BrowseFilters): PublicListing[] {
+export function filterListings(listings: PublicListing[], filters: DirectoryFilters): PublicListing[] {
   return listings.filter((listing) => listingMatchesFilters(listing, filters));
 }
 

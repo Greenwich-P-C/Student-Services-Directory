@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { MouseEventHandler, ReactNode } from "react";
 import { BrandMark } from "@/components/chrome";
 import { DirectoryIcon } from "@/components/directory-icon";
-import { PERIOD_OPTIONS, selectionHref, type BrowseSelection } from "@/lib/listings/browse-params";
+import { PERIOD_OPTIONS, selectionHref, withPeriod, type BrowseSelection } from "@/lib/listings/browse-params";
 
 const ACTIVITY_PERIODS = [
   { period: undefined, label: "All activities", icon: null },
@@ -55,7 +55,7 @@ export function DirectoryToolbar({
       </div>
       <nav className="activity-periods" aria-label="Activity period">
         {ACTIVITY_PERIODS.map(({ period, label, icon }) => {
-          const nextSelection = { ...selection, period };
+          const nextSelection = withPeriod(selection, period);
           return (
             <a key={label} href={selectionHref(nextSelection)}
               aria-current={page === "browse" && selection.period === period ? "page" : undefined}

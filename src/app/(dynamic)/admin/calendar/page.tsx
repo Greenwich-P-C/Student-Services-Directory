@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { changeCalendarAction } from "@/app/actions/admin";
 import { AdminShell, flashFrom } from "@/components/admin-shell";
+import { loadCampScheduleListings } from "@/lib/calendar/camp-store";
 import { addDays, calendarDay } from "@/lib/calendar/dates";
 import { CALENDAR_YEARS, schoolDay } from "@/lib/calendar/school-dates";
 import { publicSchoolEvents } from "@/lib/calendar/school-feed";
 import { loadCalendarEventEdits, loadSchoolCalendar, schoolEventKey, type CalendarPcEvent } from "@/lib/calendar/store";
 import { adminPageMetadata, requireAdminPage } from "@/lib/page";
 import { sydneyDateKey } from "@/lib/public-paths";
+import { CampScheduleEditor } from "./camp-schedule-editor";
 
 export async function generateMetadata() {
   return adminPageMetadata("Manage calendar");
@@ -70,10 +72,11 @@ export default async function AdminCalendarPage({
   const currentYear = Number(sydneyDateKey(now).slice(0, 4));
   const requestedYear = typeof params.year === "string" ? Number(params.year) : currentYear;
   const year = CALENDAR_YEARS.find((item) => item === requestedYear) ?? CALENDAR_YEARS[CALENDAR_YEARS.length - 1]!;
-  const [calendar, edits, { events, fallback }] = await Promise.all([
+  const [calendar, edits, { events, fallback }, campChoices] = await Promise.all([
     loadSchoolCalendar(db),
     loadCalendarEventEdits(db, year),
     publicSchoolEvents(),
+    loadCampScheduleListings(db),
   ]);
   const terms = calendar.terms.filter((term) => term[2].startsWith(`${year}-`));
   const imported = events
@@ -92,7 +95,7 @@ export default async function AdminCalendarPage({
       current="/admin/calendar"
       isAdmin
       title="Manage calendar"
-      lede="Edit P&C events, NSW term dates, and pupil-free days. Changes update the public school calendar and holiday schedule."
+      lede="Edit P&C events, NSW term dates, pupil-free days and holiday camp schedules."
       pendingCount={pendingCount}
       headerActions={
         <div className="admin-calendar-controls">
@@ -116,6 +119,8 @@ export default async function AdminCalendarPage({
       flash={flashFrom(params)}
     >
       <div className="stack admin-sections">
+        <CampScheduleEditor year={year} choices={campChoices} listingId={typeof params.camp === "string" ? params.camp : undefined} />
+
         <section className="box stack" aria-labelledby="pc-events-title">
           <div>
             <h2 id="pc-events-title">P&amp;C events ({year})</h2>

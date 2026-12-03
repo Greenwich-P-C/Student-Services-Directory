@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getViewer, isEmailViewer, type EmailViewer, type Viewer } from "@/lib/auth/viewer";
-import { SESSION_COOKIE } from "@/lib/auth/sign-in";
+import { getViewer, isAdminViewer, isEmailViewer, type AdminViewer, type EmailViewer, type Viewer } from "@/lib/auth/viewer";
+import { authCookieOptions, LEGACY_AUTH_COOKIE_NAMES, sessionCookieName } from "@/lib/auth/cookies";
 import { SESSION_TTL_MS } from "@/lib/auth/tokens";
 import { requestNow } from "@/lib/clock";
 import { isProduction } from "@/lib/config";
@@ -25,23 +25,24 @@ export async function requireSignedIn(next: string) {
 }
 
 /**
- * For business and admin pages: an email sign-in. A parent signed in with
- * WhatsApp is sent to sign in with email instead.
+ * For business pages: an email sign-in. Someone signed in with WhatsApp is
+ * sent to the email sign-in page instead.
  */
 export async function requireEmailSignedIn(next: string) {
   const ctx = await requestContext();
   if (!isEmailViewer(ctx.viewer)) {
-    redirect(`/sign-in?next=${encodeURIComponent(next)}${ctx.viewer ? "&use=email" : ""}`);
+    redirect(`/sign-in/email?next=${encodeURIComponent(next)}${ctx.viewer ? "&use=email" : ""}`);
   }
   return { ...ctx, viewer: ctx.viewer as EmailViewer };
 }
 
 /**
- * For admin pages: sign-in first, then the admin list. Non-admins get
- * `viewer.isAdmin === false` and the page shows "Admins only".
+ * For admin pages: a sign-in first (WhatsApp, or email as a backup), then
+ * the admin list. Non-admins get `viewer.isAdmin === false` and the page
+ * shows "Admins only".
  */
 export async function requireAdminPage(next: string) {
-  const ctx = await requireEmailSignedIn(next);
+  const ctx = await requireSignedIn(next);
   let pendingCount = 0;
   if (ctx.viewer.isAdmin) {
     const { rows } = await ctx.db.query<{ count: number }>(
@@ -62,22 +63,21 @@ export async function adminPageMetadata(title: string): Promise<Metadata> {
 export async function requireAdminAction() {
   const ctx = await requestContext();
   if (!ctx.viewer) redirect("/sign-in?next=/admin");
-  if (!isEmailViewer(ctx.viewer) || !ctx.viewer.isAdmin) redirect("/admin");
-  return { ...ctx, viewer: ctx.viewer as EmailViewer };
+  if (!isAdminViewer(ctx.viewer)) redirect("/admin");
+  return { ...ctx, viewer: ctx.viewer as AdminViewer };
 }
 
-export async function setSessionCookie(secret: string) {
-  (await cookies()).set(SESSION_COOKIE, secret, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: isProduction(),
-    path: "/",
-    maxAge: Math.floor(SESSION_TTL_MS / 1000),
-  });
+export async function setSessionCookie(secret: string | null) {
+  const jar = await cookies();
+  const maxAge = secret === null ? 0 : SESSION_TTL_MS / 1000;
+  jar.set(sessionCookieName(), secret ?? "", authCookieOptions(maxAge));
+  if (isProduction()) {
+    for (const name of LEGACY_AUTH_COOKIE_NAMES) jar.set(name, "", authCookieOptions(0));
+  }
 }
 
 export async function clearSessionCookie() {
-  (await cookies()).set(SESSION_COOKIE, "", { httpOnly: true, sameSite: "lax", secure: isProduction(), path: "/", maxAge: 0 });
+  await setSessionCookie(null);
 }
 
 /** Read a single string from FormData; anything else is "". */

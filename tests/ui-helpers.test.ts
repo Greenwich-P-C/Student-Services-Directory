@@ -3,6 +3,7 @@ import { initials } from "@/components/listing-card";
 import { requestNow, testHooksEnabled } from "@/lib/clock";
 import { yearsLabel } from "@/lib/copy";
 import {
+  FILTER_FORM_BASELINE,
   readSelection,
   selectionHref,
   selectionToFilters,
@@ -36,13 +37,13 @@ it("links specific venues but skips venue descriptions and placeholders", () => 
 });
 
 describe("browse URL parameters", () => {
-  it("maps friendly values onto API filters", () => {
+  it("maps friendly values onto directory filters", () => {
     const { selection } = readSelection({ day: "thu", transport: "walking_bus", time: "after-school", year: "K", period: "term", category: "3" });
     expect(selectionToFilters(selection)).toEqual({
       category: 3,
       weekday: 4,
       from: "15:00",
-      to: "17:00",
+      startBy: "17:00",
       transport: "walking_bus",
       yearLevel: 0,
       period: "term",
@@ -53,6 +54,20 @@ describe("browse URL parameters", () => {
     expect(readSelection({ day: ["thu", "fri"] })).toEqual({ selection: {}, error: "Choose one day at a time." });
     expect(readSelection({ day: "someday" }).error).toBe("Unknown day.");
     expect(readSelection({ year: "13" }).error).toBe("Unknown year level.");
+  });
+
+  it("gives holidays precedence in an old link and distinguishes a new weekday picked from holidays", () => {
+    const both = { day: "tue", period: "holidays", transport: "walking_bus" };
+    expect(selectionHref(readSelection(both).selection)).toBe("/?transport=walking_bus&period=holidays");
+    expect(selectionHref(readSelection({ ...both, [FILTER_FORM_BASELINE]: "term:tue" }).selection)).toBe("/?transport=walking_bus&period=holidays");
+    expect(selectionHref(readSelection({ ...both, [FILTER_FORM_BASELINE]: "holidays:" }).selection)).toBe("/?day=tue&transport=walking_bus&period=term");
+  });
+
+  it("clears a term-time weekday when switching to all activities and preserves a shared day-only link", () => {
+    const fields = { day: "tue", transport: "walking_bus" };
+    expect(selectionHref(readSelection(fields).selection)).toBe("/?day=tue&transport=walking_bus");
+    expect(selectionHref(readSelection({ ...fields, [FILTER_FORM_BASELINE]: "term:tue" }).selection)).toBe("/?transport=walking_bus");
+    expect(selectionHref(readSelection({ ...fields, period: "term" }).selection, "period")).toBe("/?transport=walking_bus");
   });
 
   it("builds removal links that keep every other filter", () => {
@@ -74,6 +89,18 @@ describe("which session made a listing match", () => {
   it("ignores day and time for a by-appointment listing, but not transport", () => {
     expect(sessionMatches(listing(true), session({ weekday: null, startTime: null, endTime: null }), filters)).toBe(true);
     expect(sessionMatches(listing(true), session({ weekday: null, transport: "none" }), filters)).toBe(false);
+  });
+
+  it.each([
+    ["14:59", false],
+    ["15:00", true],
+    ["17:00", true],
+    ["17:01", false],
+  ])("matches After school with a %s start and a 17:30 finish", (startTime, expected) => {
+    const afterSchool = selectionToFilters({ day: "tue", time: "after-school", transport: "walking_bus", period: "term" });
+    const lateFinish = session({ weekday: 2, startTime, endTime: "17:30" });
+    expect(sessionMatches(listing(), lateFinish, afterSchool)).toBe(expected);
+    expect(sessionMatches(listing(), lateFinish, { weekday: 2, from: "15:00", to: "17:00" })).toBe(false);
   });
 
   it("highlights nothing when no session filter is set", () => {

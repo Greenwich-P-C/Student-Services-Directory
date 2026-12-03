@@ -15,10 +15,11 @@
  */
 import type pg from "pg";
 import { approveRevision } from "@/lib/admin/approvals";
+import { seedCampSchedules } from "@/lib/calendar/camp-store";
 import { hashPhone } from "@/lib/phone";
 import { createListing, submitRevision } from "@/lib/listings/editor";
 import type { ListingRecord, SessionRecord } from "@/lib/listings/editor";
-import { CHOIR_SAMPLE_VENUES, UNSTATED_SAMPLE_VENUE } from "@/lib/listings/session-location";
+import { CHOIR_SAMPLE_VENUES, UNCONFIRMED_GREENWICH_CAMPUS, UNSTATED_SAMPLE_VENUE } from "@/lib/listings/session-location";
 import { listingYear } from "@/lib/time/sydney";
 
 export const SEED_ADMIN_EMAIL = "admin@example.test";
@@ -86,7 +87,7 @@ const LISTINGS: SeedListing[] = [
       description:
         "After-school multi-sport program for ages 6–12 focused on fitness, confidence and resilience, with a report card each term. Groups are capped at 20. Free trial week.",
       area: "Lane Cove",
-      website: "https://multisportgames.com.au",
+      website: "https://www.multisportgames.com.au/after-school",
       tier: "premium",
       yearMin: 0, // ages 6–12
       yearMax: 6,
@@ -98,7 +99,7 @@ const LISTINGS: SeedListing[] = [
           location: "Galuwa Recreation Centre, Lane Cove",
           period: "term",
           transport: "walking_bus",
-          transportNotes: "Walking bus from Greenwich Public School.",
+          transportNotes: "Meet at the school gate of the Kingslangley Road campus, 32 Kingslangley Road, Greenwich NSW 2065. The walking bus leaves at 3pm.",
         },
       ],
     },
@@ -117,8 +118,8 @@ const LISTINGS: SeedListing[] = [
       contactPhone: "(02) 9411 3122",
       website: "https://www.learnmusicatschool.com.au",
       sessions: [
-        { weekday: 2, startTime: "15:15", endTime: "16:00", period: "term" },
-        { weekday: 2, startTime: "16:05", endTime: "16:45", period: "term" },
+        { weekday: 2, startTime: "15:15", endTime: "16:00", location: UNCONFIRMED_GREENWICH_CAMPUS, period: "term" },
+        { weekday: 2, startTime: "16:05", endTime: "16:45", location: UNCONFIRMED_GREENWICH_CAMPUS, period: "term" },
       ],
     },
     approve: true,
@@ -131,7 +132,7 @@ const LISTINGS: SeedListing[] = [
       ...base,
       name: "Australian Sports Camps (ASC)",
       description:
-        "Summer school holiday sports camps across Sydney: AFL, basketball, cricket, netball, soccer and more, for ages 5–14 and all skill levels. Early-bird discount for bookings made before 22 November.",
+        "The regular price for Ryde netball is $360 for the three-day camp. Check the provider for current offers. Summer sports camps across Sydney are open to ages 5–14 of all skill levels.",
       area: "Sydney",
       contactEmail: "admin@australiansportscamps.com.au",
       contactPhone: "1300 914 368",
@@ -157,9 +158,11 @@ const LISTINGS: SeedListing[] = [
       ...base,
       name: "Galuwa Recreation Centre",
       description:
-        "Multi-sport school holiday camps (tennis, pickleball, soccer and basketball) at one Lane Cove centre. Half day $70, full day $90, full week $330, after care $16. Camps run in December 2026 and January–February 2027.",
+        "$90 for one full day or $70 for a half day. A five-day week costs $330. Multi-sport camp for ages 4–14 in Lane Cove. Ask Galuwa about optional after-care.",
       area: "Lane Cove",
       contactPhone: "(02) 8360 5555",
+      yearMin: 0, // Ages 4–14, with Kindergarten the lowest filterable level.
+      yearMax: 8,
       sessions: [{ location: "180 River Road, Lane Cove NSW 2066", period: "holidays" }],
     },
     approve: true,
@@ -240,7 +243,7 @@ const LISTINGS: SeedListing[] = [
       ...base,
       name: "State Soccer Holiday Camps",
       description:
-        "School holiday soccer camps at Gore Hill Oval, St Leonards (5–7 Jan, 12–14 Jan, and 27–29 Jan 2027). Full-day (9am–3pm) and half-day (9am–12:30pm) options.",
+        "At Gore Hill Oval, a full day (9am–3pm) costs $95 and a half day (9am–12:30pm) costs $70. The three-day block costs $255. Check each camp date for its venue and current booking details.",
       area: "St Leonards",
       contactEmail: "admin@statesoccer.com.au",
       contactPhone: "0483 981 160",
@@ -249,13 +252,13 @@ const LISTINGS: SeedListing[] = [
         {
           startTime: "09:00",
           endTime: "15:00",
-          location: "Gore Hill Oval, St Leonards",
+          location: "Multiple venues. See camp dates for the venue",
           period: "holidays",
         },
         {
           startTime: "09:00",
           endTime: "12:30",
-          location: "Gore Hill Oval, St Leonards",
+          location: "Multiple venues. See camp dates for the venue",
           period: "holidays",
         },
       ],
@@ -270,7 +273,7 @@ const LISTINGS: SeedListing[] = [
       ...base,
       name: "Junior Basketball Academy (The Y)",
       description:
-        "North Sydney basketball school holiday camp powered by The Y at North Sydney Boys High School, 4–29 January, 9am–3pm. $87.75 per day (book 3 days and get 1 free; 10% refer-a-friend discount).",
+        "$117 for one day. Pay for three days and get a fourth free, averaging $87.75 a day. Contact The Y to arrange the free day. The camp runs at North Sydney Boys High School.",
       area: "North Sydney",
       website: "https://www.ymcansw.org.au/junior-basketball-academy/location/north-sydney/",
       contactEmail: "info.jba@ymcansw.org.au",
@@ -278,7 +281,7 @@ const LISTINGS: SeedListing[] = [
         {
           startTime: "09:00",
           endTime: "15:00",
-          location: "North Sydney Boys High School",
+          location: "North Sydney Boys High School, 127 Falcon Street, North Sydney NSW 2060",
           period: "holidays",
         },
       ],
@@ -331,7 +334,7 @@ const LISTINGS: SeedListing[] = [
       ...base,
       name: "St Michael's Parish Lane Cove: Catholic Scripture (SRE)",
       description:
-        "Catholic Scripture (SRE) classes at Greenwich Public School for Kindergarten to Year 6. Families register through the school.",
+        "Catholic Scripture (SRE) classes at Greenwich Public School for Kindergarten to Year 6. Ask the school how to register and which campus and room your child should attend.",
       area: "Greenwich Public School",
       contactPhone: "02 9418 3479",
       notForProfit: true,
@@ -408,6 +411,8 @@ export async function seedSynthetic(db: pg.Pool, now: Date = new Date()): Promis
       );
     }
   }
+
+  await seedCampSchedules(db);
 
   await db.query("INSERT INTO allowlist_phones (phone_hash) SELECT unnest($1::bytea[])", [
     SEED_PARENTS.current.map((p) => hashPhone(p)),
@@ -506,6 +511,7 @@ export async function seedMissingSynthetic(db: pg.Pool, now: Date = new Date()):
     }
   }
 
+  await seedCampSchedules(db);
   return { year, added, existing };
 }
 
@@ -516,6 +522,7 @@ export const SEED_TABLES = [
   "whatsapp_reply_quota",
   "entitlements",
   "sessions",
+  "listing_camp_schedules",
   "listings",
   "listing_revisions",
   "listing_media",
