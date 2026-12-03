@@ -192,13 +192,24 @@ describe("an admin signed in with WhatsApp", () => {
 
   it("counts when the code was issued, not when the browser collected it", async () => {
     await makeAdmin(db.pool);
-    // The code is issued and sent before the number becomes an admin's...
+    // An unlisted number that sent a code before enrollment stays refused so
+    // WhatsApp and the browser agree; a fresh code afterwards grants admin rights.
+    const unlistedBefore = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(
+      await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: unlistedBefore.code, sentAt: NOW }, NOW),
+    ).toBe("unrecognised");
+
+    // A listed parent whose code was issued and sent before becoming an admin...
+    await addAllowlistPhone(db.pool, ADMIN_PHONE);
     const before = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     expect(await recordWhatsAppMessage(db.pool, { from: ADMIN_PHONE!.slice(1), text: before.code, sentAt: NOW }, NOW)).toBe(
-      "unrecognised",
+      "matched",
     );
     await setAdminPhone(db.pool, BY, ADMIN, ADMIN_PHONE);
-    // ...and collected afterwards, e.g. by a tablet that was offline: recognised as parent, never admin.
+    // ...stays refused for the earlier unrecognised message...
+    expect(await collectWhatsAppSignIn(db.pool, unlistedBefore.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // ...and for the matched parent code collected afterwards (e.g. an offline tablet),
+    // keeps parent rights without gaining admin rights.
     const late = await collectWhatsAppSignIn(db.pool, before.cookie, NOW);
     if (late.status !== "signed-in") throw new Error("expected a session");
     expect(await viewerFor(`${sessionCookieName()}=${late.sessionSecret}`)).toMatchObject({

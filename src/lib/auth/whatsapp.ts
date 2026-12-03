@@ -117,7 +117,7 @@ export async function startWhatsAppSignIn(
       await withTransaction(db, async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(727004)");
         const { rows } = await client.query<{ mine: number; all: number }>(
-          `SELECT count(*) FILTER (WHERE caller_hash = $2 AND phone_hash IS NULL AND expires_at > $3)::int AS mine,
+          `SELECT count(*) FILTER (WHERE caller_hash = $2 AND matched_at IS NULL AND expires_at > $3)::int AS mine,
                   count(*)::int AS all
              FROM whatsapp_sign_ins WHERE created_at > $1`,
           [since, callerHash, now],
@@ -165,7 +165,7 @@ export async function pendingWhatsAppSignIn(
   const parts = splitPendingCookie(cookie);
   if (!parts) return null;
   const { rows } = await db.query<{ code_hash: Buffer; expires_at: Date; matched: boolean }>(
-    `SELECT code_hash, expires_at, phone_hash IS NOT NULL AS matched
+    `SELECT code_hash, expires_at, matched_at IS NOT NULL AS matched
        FROM whatsapp_sign_ins WHERE browser_hash = $1 AND expires_at > $2`,
     [hashSecret(parts.secret), now],
   );
@@ -181,11 +181,14 @@ export type MessageOutcome = "matched" | "unrecognised" | "no_code" | "unknown_c
 /**
  * A WhatsApp message arrived from `from` (Meta's wa_id: the sender's number
  * in international form without "+"). If it carries a live code, record the
- * sender's phone hash against that sign-in. A code can be claimed only once.
- * Returns "matched" when the sender is on the parent allowlist or admin list,
- * or "unrecognised" when the code matched a waiting browser but the sender
- * isn't on either list (so the browser can show a clear message and refuse
- * sign-in).
+ * arrival against that sign-in. A code can be claimed only once.
+ *
+ * When the sender is on the parent allowlist or admin list, store their phone
+ * hash and return "matched". Otherwise leave `phone_hash` NULL (with
+ * `matched_at` set) and return "unrecognised": that consumes the code, stores
+ * nothing about an unlisted number, ensures WhatsApp and the browser agree
+ * even if a list changes afterwards, and lets any racing collector report
+ * "unrecognised" instead of a false expiry.
  *
  * `sentAt` is when the sender sent it (Meta's message timestamp). A message
  * sent before the code was issued can't be proof for it: that would be a
@@ -202,13 +205,17 @@ export async function recordWhatsAppMessage(
   if (!phone) return "bad_sender";
   const sentAt = message.sentAt ?? null;
   const { rows } = await db.query<{ recognised: boolean }>(
-    `UPDATE whatsapp_sign_ins SET phone_hash = $1, matched_at = $3
-      WHERE code_hash = $2 AND phone_hash IS NULL AND expires_at > $3
+    `UPDATE whatsapp_sign_ins
+        SET matched_at = $3,
+            phone_hash = CASE
+              WHEN EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1)
+                OR EXISTS (SELECT 1 FROM admins WHERE phone_hash = $1)
+              THEN $1
+              ELSE NULL
+            END
+      WHERE code_hash = $2 AND matched_at IS NULL AND expires_at > $3
         AND ($4::timestamptz IS NULL OR $4::timestamptz >= created_at - $5::interval)
-     RETURNING (
-       EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1)
-       OR EXISTS (SELECT 1 FROM admins WHERE phone_hash = $1)
-     ) AS recognised`,
+     RETURNING phone_hash IS NOT NULL AS recognised`,
     [hashPhone(phone), hashSecret(code), now, sentAt, `${WHATSAPP_CLOCK_SKEW_S} seconds`],
   );
   if (!rows[0]) return "unknown_code";
@@ -223,10 +230,12 @@ export type CollectResult =
 
 /**
  * If this browser's code has arrived, end the sign-in and open a session when
- * the sender is on the parent allowlist or admin list. Deleting the row is
- * what makes it single-use under races. The delete and the session insert
- * commit together, so a failed insert leaves the code ready to collect again.
- * An unrecognised number deletes the pending sign-in and creates no session.
+ * the sender is on the parent allowlist or admin list. Locking and deleting
+ * the row makes session creation single-use under races, and the delete and
+ * session insert commit together so a failed insert leaves the code ready to
+ * collect again. An unrecognised sign-in keeps its refused row (with
+ * `phone_hash` NULL) until expiry without creating a session, so a second
+ * collector or waiting tab sees "unrecognised" rather than "expired".
  */
 export async function collectWhatsAppSignIn(
   db: pg.Pool,
@@ -237,20 +246,31 @@ export async function collectWhatsAppSignIn(
   if (!pending) return { status: "expired" };
   if (!pending.matched) return { status: "pending", code: pending.code };
   const parts = splitPendingCookie(cookie)!;
+  const browserHash = hashSecret(parts.secret);
   return withTransaction(db, async (client): Promise<CollectResult> => {
-    const { rows } = await client.query<{ phone_hash: Buffer; proof_seq: number; recognised: boolean }>(
-      `DELETE FROM whatsapp_sign_ins
-        WHERE browser_hash = $1 AND phone_hash IS NOT NULL AND expires_at > $2
-        RETURNING phone_hash, proof_seq,
-          (EXISTS (SELECT 1 FROM allowlist_phones a WHERE a.phone_hash = whatsapp_sign_ins.phone_hash)
-           OR EXISTS (SELECT 1 FROM admins ad WHERE ad.phone_hash = whatsapp_sign_ins.phone_hash)) AS recognised`,
-      [hashSecret(parts.secret), now],
+    const { rows } = await client.query<{ phone_hash: Buffer | null; proof_seq: number; recognised: boolean }>(
+      `SELECT phone_hash, proof_seq,
+              (phone_hash IS NOT NULL AND (
+                EXISTS (SELECT 1 FROM allowlist_phones a WHERE a.phone_hash = whatsapp_sign_ins.phone_hash)
+                OR EXISTS (SELECT 1 FROM admins ad WHERE ad.phone_hash = whatsapp_sign_ins.phone_hash)
+              )) AS recognised
+         FROM whatsapp_sign_ins
+        WHERE browser_hash = $1 AND matched_at IS NOT NULL AND expires_at > $2
+        FOR UPDATE`,
+      [browserHash, now],
     );
-    if (!rows[0]) return { status: "expired" };
-    if (!rows[0].recognised) return { status: "unrecognised" };
+    const row = rows[0];
+    if (!row) return { status: "expired" };
+    if (!row.recognised || !row.phone_hash) {
+      if (row.phone_hash !== null) {
+        await client.query("UPDATE whatsapp_sign_ins SET phone_hash = NULL WHERE browser_hash = $1", [browserHash]);
+      }
+      return { status: "unrecognised" };
+    }
+    await client.query("DELETE FROM whatsapp_sign_ins WHERE browser_hash = $1", [browserHash]);
     // The session keeps its code's place in the proof sequence, not when it
     // was collected: admin rights need a code issued after the number was set.
-    const session = await createPhoneSession(client, rows[0].phone_hash, now, rows[0].proof_seq);
+    const session = await createPhoneSession(client, row.phone_hash, now, row.proof_seq);
     return { status: "signed-in", sessionSecret: session.secret, expiresAt: session.expiresAt };
   });
 }

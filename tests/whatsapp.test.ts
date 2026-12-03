@@ -161,19 +161,40 @@ describe("WhatsApp sign-in", () => {
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "expired" });
   });
 
-  it("refuses sign-in for an unrecognised WhatsApp number without creating a session", async () => {
+  it("refuses sign-in for an unrecognised WhatsApp number without creating a session, even on a second collect or late list addition", async () => {
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: signInMessageText(started.code) }, NOW)).toBe(
       "unrecognised",
     );
+    // Code is consumed and no phone hash was stored for the unrecognised sender.
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570156", text: started.code }, NOW)).toBe("unknown_code");
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // A second collector (e.g. another waiting tab or racing button) still sees "unrecognised", not "expired".
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    // Adding the number after the webhook already refused it still keeps browser and WhatsApp in agreement.
+    await addAllowlistPhone(db.pool, OTHER);
     expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
     const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
     expect(rows[0]!.n).toBe(0);
-    // Single-use: the rejected pending row was deleted.
-    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "expired" });
+    // Once the code expires, collection reports expired.
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, new Date(NOW.getTime() + WHATSAPP_CODE_TTL_MS + 1000))).toEqual({
+      status: "expired",
+    });
+  });
+
+  it("refuses collection and stays unrecognised on retry if a parent is removed before collecting", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
+    const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
+    expect(await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW)).toBe("matched");
+    await db.pool.query("DELETE FROM allowlist_phones WHERE phone_hash = $1", [hashPhone(PARENT)]);
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    expect(await collectWhatsAppSignIn(db.pool, started.cookie, NOW)).toEqual({ status: "unrecognised" });
+    const { rows } = await db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions");
+    expect(rows[0]!.n).toBe(0);
   });
 
   it("stores no code, secret or number in readable form", async () => {
+    await addAllowlistPhone(db.pool, PARENT);
     const started = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     await recordWhatsAppMessage(db.pool, { from: "61491570006", text: started.code }, NOW);
     const { rows } = await db.pool.query("SELECT row_to_json(w)::text AS t FROM whatsapp_sign_ins w");
@@ -357,7 +378,8 @@ describe("collect route", () => {
     const cross = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie, origin: "https://evil.example" }));
     expect(cross.status).toBe(403);
 
-    // An unrecognised number clears the pending cookie without setting a session cookie.
+    // An unrecognised number clears the pending cookie without setting a session cookie,
+    // and a second collector with the same cookie also gets "unrecognised" rather than "expired".
     const stranger = await startWhatsAppSignIn(db.pool, CALLER, NOW);
     const strangerCookie = `${pendingWhatsAppCookieName()}=${stranger.cookie}`;
     await recordWhatsAppMessage(db.pool, { from: "61491570156", text: stranger.code }, NOW);
@@ -368,6 +390,8 @@ describe("collect route", () => {
         ? "__Host-ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
         : "ssd_wa_pending=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
     ]);
+    const secondRefused = await collectRoute(request("POST", "/api/auth/whatsapp/collect", { cookie: strangerCookie }));
+    expect(await secondRefused.json()).toEqual({ status: "unrecognised" });
   });
 });
 
