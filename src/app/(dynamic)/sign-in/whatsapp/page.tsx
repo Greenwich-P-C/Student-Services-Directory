@@ -86,12 +86,20 @@ export default async function WhatsAppSignInPage({
   }
 
   if (!pending) {
-    // Start a code straight away unless one just expired or the limit was hit:
-    // then the person asks again, so an idle tab can't keep making codes.
-    const autoStart = params.expired !== "1" && params.busy !== "1";
+    // Start a code straight away unless one just expired, hit the limit or
+    // came from an unrecognised number: then the person asks again, so they
+    // can read the message and an idle tab can't keep making codes.
+    const autoStart = params.expired !== "1" && params.busy !== "1" && params.unrecognised !== "1";
     return (
       <div className="page page-narrow">
         <h1>Sign in with WhatsApp</h1>
+        {params.unrecognised === "1" && (
+          <p className="flash flash-error" role="alert">
+            We didn&rsquo;t recognise your WhatsApp number as a parent on the P&amp;C&rsquo;s list. Make sure you sent
+            the code from the mobile number you gave the P&amp;C, or{" "}
+            <a href="https://greenwich-p.schools.nsw.gov.au/p-c">ask the P&amp;C to add or update it</a>.
+          </p>
+        )}
         {params.expired === "1" && (
           <p className="flash flash-error" role="alert">
             That code has expired. Get a new one below.
@@ -158,7 +166,12 @@ export default async function WhatsAppSignInPage({
           Send it from the phone number the P&amp;C has for you. The code works once and expires in 10 minutes. Only
           send a code shown on your own screen, never one someone else gives you: it would sign them in as you.
         </p>
-        <WhatsAppWaiter next={next} code={pending.code} expiredHref={withNext("/sign-in/whatsapp", next, "expired")} />
+        <WhatsAppWaiter
+          next={next}
+          code={pending.code}
+          expiredHref={withNext("/sign-in/whatsapp", next, "expired")}
+          unrecognisedHref={withNext("/sign-in/whatsapp", next, "unrecognised")}
+        />
       </section>
       {parentHelp}
       {emailLink}

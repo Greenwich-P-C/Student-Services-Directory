@@ -45,6 +45,22 @@ test("a parent signs in by sending a code from WhatsApp, then likes", async ({ p
   await expect(page.getByRole("button", { name: "Like Likeable Netball" })).toBeVisible();
 });
 
+test("an unrecognised WhatsApp number isn't signed in and sees why", async ({ page }, testInfo) => {
+  await page.goto("/sign-in");
+  await expect(page.getByTestId("whatsapp-code")).toBeVisible();
+
+  const simulate = page.getByTestId("whatsapp-simulate");
+  await simulate.getByLabel("Phone number").fill(E2E_PHONES.visitor);
+  await simulate.getByRole("button", { name: "Simulate the message" }).click();
+
+  await expect(page).toHaveURL(/\/sign-in\/whatsapp\?unrecognised=1$/, { timeout: 15_000 });
+  await expect(page.locator(".flash-error")).toContainText("didn’t recognise your WhatsApp number as a parent");
+  // Doesn't auto-start a fresh code, and never opens a session.
+  await expect(page.getByRole("button", { name: "Get a sign-in code" })).toBeEnabled();
+  await expect(page.getByText("Signed in with WhatsApp")).toHaveCount(0);
+  await capture(page, testInfo, "06f-whatsapp-unrecognised", "WhatsApp sign-in: unrecognised number refused with explanation");
+});
+
 test("WhatsApp sign-in works without JavaScript through the I've-sent-it button", async ({ browser }, testInfo) => {
   const context = await browser.newContext({
     javaScriptEnabled: false,
@@ -69,6 +85,14 @@ test("WhatsApp sign-in works without JavaScript through the I've-sent-it button"
     await page.getByRole("button", { name: "I’ve sent it" }).click();
     await expect(page.locator(".flash-error")).toContainText("hasn’t arrived yet");
 
+    // An unrecognised number is refused with an explanation and can try again.
+    await page.getByTestId("whatsapp-simulate").getByLabel("Phone number").fill(E2E_PHONES.visitor);
+    await page.getByRole("button", { name: "Simulate the message" }).click();
+    await page.getByRole("button", { name: "I’ve sent it" }).click();
+    await expect(page).toHaveURL(/\/sign-in\/whatsapp\?unrecognised=1$/);
+    await expect(page.locator(".flash-error")).toContainText("didn’t recognise your WhatsApp number as a parent");
+
+    await page.getByRole("button", { name: "Get a sign-in code" }).click();
     await page.getByTestId("whatsapp-simulate").getByLabel("Phone number").fill(phones(testInfo).parent);
     await page.getByRole("button", { name: "Simulate the message" }).click();
     await page.getByRole("button", { name: "I’ve sent it" }).click();
@@ -161,6 +185,8 @@ test("an admin signed in with WhatsApp opens the admin console", async ({ page, 
 
   await page.setViewportSize({ width: 638, height: 820 });
   await page.goto("/");
+  // Admins signed in with WhatsApp count as parents by default and can like.
+  await expect(page.getByRole("button", { name: "Like Likeable Netball" })).toBeVisible();
   const header = page.getByRole("banner");
   const account = header.getByRole("navigation", { name: "Account" });
   const admin = account.getByRole("link", { name: "Admin", exact: true });

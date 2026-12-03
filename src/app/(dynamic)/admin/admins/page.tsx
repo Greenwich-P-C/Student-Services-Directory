@@ -34,7 +34,7 @@ export default async function AdminsPage({
       current="/admin/admins"
       isAdmin
       title="Admins"
-      lede="People on this list can open the P&C admin console. They sign in with WhatsApp from the number set here, or with an emailed link as a backup. Only a one-way keyed hash of each number is stored. You can’t remove yourself."
+      lede="People on this list can open the P&C admin console. They sign in with WhatsApp from the number set here (which also counts them as a parent for liking listings), or with an emailed link as a backup. Only a one-way keyed hash of each number is stored. You can’t remove yourself."
       pendingCount={pendingCount}
       headerActions={
         <div className="admin-stat-pills">

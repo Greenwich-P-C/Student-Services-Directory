@@ -176,12 +176,16 @@ export async function pendingWhatsAppSignIn(
   return { code: parts.code, expiresAt: row.expires_at, matched: row.matched };
 }
 
-export type MessageOutcome = "matched" | "no_code" | "unknown_code" | "bad_sender";
+export type MessageOutcome = "matched" | "unrecognised" | "no_code" | "unknown_code" | "bad_sender";
 
 /**
  * A WhatsApp message arrived from `from` (Meta's wa_id: the sender's number
  * in international form without "+"). If it carries a live code, record the
  * sender's phone hash against that sign-in. A code can be claimed only once.
+ * Returns "matched" when the sender is on the parent allowlist or admin list,
+ * or "unrecognised" when the code matched a waiting browser but the sender
+ * isn't on either list (so the browser can show a clear message and refuse
+ * sign-in).
  *
  * `sentAt` is when the sender sent it (Meta's message timestamp). A message
  * sent before the code was issued can't be proof for it: that would be a
@@ -197,25 +201,32 @@ export async function recordWhatsAppMessage(
   const phone = typeof message.from === "string" ? normalizePhone(`+${message.from.replace(/^\+/, "")}`) : null;
   if (!phone) return "bad_sender";
   const sentAt = message.sentAt ?? null;
-  const { rowCount } = await db.query(
+  const { rows } = await db.query<{ recognised: boolean }>(
     `UPDATE whatsapp_sign_ins SET phone_hash = $1, matched_at = $3
       WHERE code_hash = $2 AND phone_hash IS NULL AND expires_at > $3
-        AND ($4::timestamptz IS NULL OR $4::timestamptz >= created_at - $5::interval)`,
+        AND ($4::timestamptz IS NULL OR $4::timestamptz >= created_at - $5::interval)
+     RETURNING (
+       EXISTS (SELECT 1 FROM allowlist_phones WHERE phone_hash = $1)
+       OR EXISTS (SELECT 1 FROM admins WHERE phone_hash = $1)
+     ) AS recognised`,
     [hashPhone(phone), hashSecret(code), now, sentAt, `${WHATSAPP_CLOCK_SKEW_S} seconds`],
   );
-  return rowCount ? "matched" : "unknown_code";
+  if (!rows[0]) return "unknown_code";
+  return rows[0].recognised ? "matched" : "unrecognised";
 }
 
 export type CollectResult =
   | { status: "signed-in"; sessionSecret: string; expiresAt: Date }
+  | { status: "unrecognised" }
   | { status: "pending"; code: string }
   | { status: "expired" };
 
 /**
- * If this browser's code has arrived, end the sign-in and open a session.
- * Deleting the row is what makes it single-use under races. The delete and
- * the session insert commit together, so a failed insert leaves the code
- * ready to collect again.
+ * If this browser's code has arrived, end the sign-in and open a session when
+ * the sender is on the parent allowlist or admin list. Deleting the row is
+ * what makes it single-use under races. The delete and the session insert
+ * commit together, so a failed insert leaves the code ready to collect again.
+ * An unrecognised number deletes the pending sign-in and creates no session.
  */
 export async function collectWhatsAppSignIn(
   db: pg.Pool,
@@ -227,13 +238,16 @@ export async function collectWhatsAppSignIn(
   if (!pending.matched) return { status: "pending", code: pending.code };
   const parts = splitPendingCookie(cookie)!;
   return withTransaction(db, async (client): Promise<CollectResult> => {
-    const { rows } = await client.query<{ phone_hash: Buffer; proof_seq: number }>(
+    const { rows } = await client.query<{ phone_hash: Buffer; proof_seq: number; recognised: boolean }>(
       `DELETE FROM whatsapp_sign_ins
         WHERE browser_hash = $1 AND phone_hash IS NOT NULL AND expires_at > $2
-        RETURNING phone_hash, proof_seq`,
+        RETURNING phone_hash, proof_seq,
+          (EXISTS (SELECT 1 FROM allowlist_phones a WHERE a.phone_hash = whatsapp_sign_ins.phone_hash)
+           OR EXISTS (SELECT 1 FROM admins ad WHERE ad.phone_hash = whatsapp_sign_ins.phone_hash)) AS recognised`,
       [hashSecret(parts.secret), now],
     );
     if (!rows[0]) return { status: "expired" };
+    if (!rows[0].recognised) return { status: "unrecognised" };
     // The session keeps its code's place in the proof sequence, not when it
     // was collected: admin rights need a code issued after the number was set.
     const session = await createPhoneSession(client, rows[0].phone_hash, now, rows[0].proof_seq);
@@ -312,6 +326,13 @@ export function confirmationText(orgName: string): string {
   );
 }
 
+export function unrecognisedText(orgName: string): string {
+  return (
+    `We didn't recognise this WhatsApp number as a current parent on the ${orgName} list, ` +
+    "so we couldn't sign you in. Try again from the number you gave the P&C, or ask the P&C to add or update it."
+  );
+}
+
 /**
  * Replies allowed in any WHATSAPP_REPLY_WINDOW_DAYS consecutive UTC days.
  * Meta doesn't charge for the first 1,000 service messages a month per
@@ -346,15 +367,10 @@ export async function reserveReply(db: pg.Pool, now: Date = new Date()): Promise
   });
 }
 
-/**
- * Reply to a parent whose code matched. A reply inside the 24-hour window
- * the parent's own message opened is a free-form service message: no
- * template. Sent only when WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID
- * are set, and only while this month's free allowance lasts (reserveReply).
- */
-export async function sendSignInConfirmation(
+async function sendWhatsAppReply(
   db: pg.Pool,
   to: string,
+  messageFor: (orgName: string) => string,
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,
   now: Date = new Date(),
@@ -371,7 +387,7 @@ export async function sendSignInConfirmation(
       messaging_product: "whatsapp",
       to,
       type: "text",
-      text: { body: confirmationText(orgName) },
+      text: { body: messageFor(orgName) },
     }),
     signal: AbortSignal.timeout(WHATSAPP_TIMEOUT_MS),
   });
@@ -383,4 +399,32 @@ export async function sendSignInConfirmation(
     throw new Error(`WhatsApp reply failed (HTTP ${response.status}${codes ? `, Meta error ${codes}` : ""})`);
   }
   return true;
+}
+
+/**
+ * Reply to a parent whose code matched and whose number is recognised. A reply
+ * inside the 24-hour window the parent's own message opened is a free-form
+ * service message: no template. Sent only when WHATSAPP_ACCESS_TOKEN and
+ * WHATSAPP_PHONE_NUMBER_ID are set, and only while this month's free allowance
+ * lasts (reserveReply).
+ */
+export function sendSignInConfirmation(
+  db: pg.Pool,
+  to: string,
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+  now: Date = new Date(),
+): Promise<boolean> {
+  return sendWhatsAppReply(db, to, confirmationText, env, fetchFn, now);
+}
+
+/** Reply when a code matched a waiting browser but the sender isn't on the parent or admin list. */
+export function sendUnrecognisedReply(
+  db: pg.Pool,
+  to: string,
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+  now: Date = new Date(),
+): Promise<boolean> {
+  return sendWhatsAppReply(db, to, unrecognisedText, env, fetchFn, now);
 }

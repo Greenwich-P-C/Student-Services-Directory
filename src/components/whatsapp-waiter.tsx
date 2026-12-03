@@ -15,7 +15,17 @@ const POLL_MS = 3000;
  * started a newer code, this tab's code no longer counts, so it reloads to
  * show the current one.
  */
-export function WhatsAppWaiter({ next, expiredHref, code }: { next: string; expiredHref: string; code: string }) {
+export function WhatsAppWaiter({
+  next,
+  expiredHref,
+  unrecognisedHref,
+  code,
+}: {
+  next: string;
+  expiredHref: string;
+  unrecognisedHref: string;
+  code: string;
+}) {
   const checkRef = useRef<((manual: boolean) => Promise<void>) | null>(null);
   const [notArrived, setNotArrived] = useState(false);
 
@@ -37,6 +47,11 @@ export function WhatsAppWaiter({ next, expiredHref, code }: { next: string; expi
         if (body.status === "signed-in") {
           stopped = true;
           window.location.assign(next);
+          return;
+        }
+        if (body.status === "unrecognised") {
+          stopped = true;
+          window.location.assign(unrecognisedHref);
           return;
         }
         if (body.status === "expired") {
@@ -81,7 +96,7 @@ export function WhatsAppWaiter({ next, expiredHref, code }: { next: string; expi
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [next, expiredHref, code]);
+  }, [next, expiredHref, unrecognisedHref, code]);
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     const check = checkRef.current;

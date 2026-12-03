@@ -82,7 +82,11 @@ export default async function BrowsePage({ searchParams }: { searchParams: Searc
         initialError={error}
         initialNotice={notice}
         todayIso={now.toISOString()}
-        viewer={{ signedIn: Boolean(viewer), canLike: Boolean(viewer?.isApprovedParent) }}
+        viewer={{
+          signedIn: Boolean(viewer),
+          canLike: Boolean(viewer?.isApprovedParent),
+          unrecognisedParent: Boolean(viewer?.phoneHash && !viewer.isApprovedParent),
+        }}
         likedIds={[...liked]}
       />
     </>

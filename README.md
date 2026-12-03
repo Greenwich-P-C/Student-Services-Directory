@@ -287,9 +287,12 @@ WhatsApp with "Sign me in to the directory: ABC-DEF" typed in. Computers also
 get the link as a QR code, drawn on the server, to scan with a phone. Touch
 devices get only the button. When the parent sends the message, Meta posts it
 to `/api/whatsapp/webhook` with the sender's number. The app hashes the number,
-matches the code to the waiting browser and signs that browser in. Codes last
-10 minutes and work once. The waiting page checks every three seconds, and an
-"I've sent it" button does the same without JavaScript.
+matches the code to the waiting browser and signs that browser in if the number
+is on the parent allowlist or set on an admin entry; an unrecognised number is
+refused with a message on the sign-in page (and a matching WhatsApp reply when
+replies are enabled) without opening a session. Codes last 10 minutes and work
+once. The waiting page checks every three seconds, and an "I've sent it" button
+does the same without JavaScript.
 
 Messages people send to a business are free. The optional reply is a
 free-form service message sent inside the 24-hour window the parent's own
@@ -309,7 +312,8 @@ sign-in table stores a keyed hash of the address, never the address itself.
 
 Admins sign in the same way. The Admins page holds a WhatsApp number for each
 admin, stored only as a keyed hash. A sign-in from that number opens the admin
-console as that admin, and admin writes record the admin's email as before.
+console as that admin, counts them as a parent for liking listings by default,
+and admin writes record the admin's email as before.
 Only a session whose code was issued after the number was set gets admin rights.
 Both events take values from one database sequence (`whatsapp_proof_seq`:
 `auth_sessions.phone_proof_seq` against `admins.phone_set_seq`), and setting a

@@ -147,8 +147,9 @@ const SELECT_LISTINGS = `
                AND e.revoked_at IS NULL
                AND (e.basis = 'free' OR (e.basis = 'paid' AND r.tier = 'premium'))) AS featured,
          (SELECT count(*)::int FROM likes k
-            JOIN allowlist_phones a ON a.phone_hash = k.phone_hash
-           WHERE k.listing_id = l.id) AS like_count
+           WHERE k.listing_id = l.id
+             AND (EXISTS (SELECT 1 FROM allowlist_phones a WHERE a.phone_hash = k.phone_hash)
+                  OR EXISTS (SELECT 1 FROM admins ad WHERE ad.phone_hash = k.phone_hash))) AS like_count
     FROM listings l
     JOIN listing_revisions r ON r.id = l.live_revision_id
     JOIN businesses b ON b.id = l.business_id

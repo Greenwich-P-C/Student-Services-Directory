@@ -60,7 +60,7 @@ export async function finishSignInAction(form: FormData): Promise<void> {
   redirect(next);
 }
 
-function whatsAppPage(next: string, flag?: "waiting" | "expired" | "busy"): string {
+function whatsAppPage(next: string, flag?: "waiting" | "expired" | "busy" | "unrecognised"): string {
   const params = new URLSearchParams();
   if (next !== "/") params.set("next", next);
   if (flag) params.set(flag, "1");
@@ -96,6 +96,10 @@ export async function finishWhatsAppAction(form: FormData): Promise<void> {
   const now = requestNow(h);
   const result = await collectWhatsAppSignIn(db, jar.get(pendingWhatsAppCookieName())?.value, now);
   if (result.status === "pending") redirect(whatsAppPage(next, "waiting"));
+  if (result.status === "unrecognised") {
+    jar.set(pendingWhatsAppCookieName(), "", authCookieOptions(0));
+    redirect(whatsAppPage(next, "unrecognised"));
+  }
   if (result.status === "expired") {
     // The pending cookie stays: another tab may have just replaced it with
     // a new code. The waiting page's poll may have collected this one first.
