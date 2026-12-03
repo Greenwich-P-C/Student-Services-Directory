@@ -111,7 +111,6 @@ fallback. Without the secret the workflow does nothing. The limits and the
 ledger logic live in `.github/scripts/ai-review.ts`, with tests in
 `tests/ai-review.test.ts`.
 
-||||||| parent of 3a5004a (Add blocking zizmor check for workflows)
 
 ## Static analysis
 
