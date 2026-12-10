@@ -23,6 +23,20 @@ export function readCampSchedule(row: CampScheduleRow): CampSchedule | undefined
   };
 }
 
+export interface EditableCampSchedule {
+  schedule: CampSchedule | undefined;
+  version: number;
+}
+
+export async function getListingCampSchedule(db: Queryable, id: string): Promise<EditableCampSchedule> {
+  const { rows } = await db.query<CampScheduleRow & { version: number }>(
+    "SELECT kind, href, link_label, hours, ranges, version FROM listing_camp_schedules WHERE listing_id = $1",
+    [id],
+  );
+  const row = rows[0];
+  return row ? { schedule: readCampSchedule(row), version: row.version } : { schedule: undefined, version: 0 };
+}
+
 export async function seedCampSchedules(db: Queryable): Promise<void> {
   await db.query("SELECT seed_camp_schedules()");
 }
@@ -111,13 +125,28 @@ export function parseCampScheduleForm(form: FormData) {
   return { listingId, version, schedule };
 }
 
-export async function saveCampSchedule(db: pg.Pool, { listingId, version, schedule }: ReturnType<typeof parseCampScheduleForm>) {
+export async function saveCampSchedule(
+  db: pg.Pool,
+  { listingId, version, schedule }: ReturnType<typeof parseCampScheduleForm>,
+  pendingRevisionId?: string,
+) {
   await withTransaction(db, async client => {
-    const listing = await client.query(
-      `SELECT 1 FROM listings WHERE id = $1 AND deleted_at IS NULL AND live_revision_id IS NOT NULL FOR UPDATE`,
+    const { rows: [listing] } = await client.query<{ live_revision_id: string | null }>(
+      `SELECT live_revision_id FROM listings WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
       [listingId],
     );
-    if (!listing.rowCount) throw new AppError("not_found", "Choose an approved listing that is still in the directory.");
+    if (!listing || (!pendingRevisionId && !listing.live_revision_id)) {
+      throw new AppError("not_found", "Choose an approved listing that is still in the directory.");
+    }
+    if (pendingRevisionId) {
+      const pending = await client.query(
+        `SELECT 1 FROM listing_revisions WHERE id = $1 AND listing_id = $2 AND status = 'pending'`,
+        [pendingRevisionId, listingId],
+      );
+      if (listing.live_revision_id || !pending.rowCount) {
+        throw new AppError("conflict", "The listing’s approval status changed. Check the latest listing before saving again.");
+      }
+    }
     const values = [listingId, schedule.kind, schedule.href, schedule.linkLabel, schedule.hours, JSON.stringify(schedule.ranges)];
     const saved = version === 0 ? await client.query(
       `INSERT INTO listing_camp_schedules (listing_id, kind, href, link_label, hours, ranges)

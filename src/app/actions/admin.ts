@@ -102,15 +102,32 @@ export async function changeCalendarAction(form: FormData) {
   });
 }
 
-export async function changeCampScheduleAction(form: FormData) {
+type CampScheduleEditorPage =
+  | { year: number }
+  | { listingId: string; returnTo: string | null; pendingRevisionId?: string };
+
+export async function changeCampScheduleAction(page: CampScheduleEditorPage, form: FormData) {
   const { db } = await requireAdminAction();
   const params = new URLSearchParams();
-  const year = formString(form, "year");
-  const listingId = formString(form, "listingId");
-  if (CALENDAR_YEARS.some(item => String(item) === year)) params.set("year", year);
-  if (z.uuid().safeParse(listingId).success) params.set("camp", listingId);
-  await attempt(`/admin/calendar${params.size ? `?${params}` : ""}`, "Holiday schedule updated.", async () => {
-    await saveCampSchedule(db, parseCampScheduleForm(form));
+  let path = "/admin/calendar";
+  let pendingRevisionId: string | undefined;
+  if ("year" in page) {
+    if (CALENDAR_YEARS.some(year => year === page.year)) params.set("year", String(page.year));
+    const listingId = formString(form, "listingId");
+    if (z.uuid().safeParse(listingId).success) params.set("camp", listingId);
+  } else if (z.uuid().safeParse(page.listingId).success) {
+    path = `/admin/listings/${page.listingId}`;
+    form.set("listingId", page.listingId);
+    if (page.returnTo) params.set("returnTo", page.returnTo);
+    pendingRevisionId = page.pendingRevisionId;
+  }
+  const message = pendingRevisionId ? "Holiday schedule saved for publication with the listing." : "Holiday schedule updated.";
+  await attempt(`${path}${params.size ? `?${params}` : ""}`, message, async () => {
+    if (!("year" in page) && (!z.uuid().safeParse(page.listingId).success
+      || (pendingRevisionId !== undefined && !z.uuid().safeParse(pendingRevisionId).success))) {
+      throw new AppError("bad_request", "Check the listing details.");
+    }
+    await saveCampSchedule(db, parseCampScheduleForm(form), pendingRevisionId);
     revalidatePath("/calendar");
   });
 }
