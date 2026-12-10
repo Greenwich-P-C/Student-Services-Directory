@@ -2,17 +2,17 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { approveRevision } from "@/lib/admin/approvals";
-import { seedCampSchedules } from "@/lib/calendar/camp-store";
+import { loadCampScheduleListings, seedCampSchedules } from "@/lib/calendar/camp-store";
 import { buildHolidaySchedule } from "@/lib/calendar/holiday-schedule";
 import { buildCalendarMonth } from "@/lib/calendar/month";
 import { currentOrNextSchoolBreak } from "@/lib/calendar/school-dates";
 import { MIGRATIONS_DIR } from "@/lib/db/migrate";
-import { submitRevision } from "@/lib/listings/editor";
+import { createListing, submitRevision } from "@/lib/listings/editor";
 import { getPublicListing, searchPublicListings } from "@/lib/listings/public";
 import { upcomingCampDates } from "@/lib/listings/sample-camp-dates";
 import { seedMissingSynthetic, seedSynthetic } from "@/lib/seed";
 import { setupTestDb } from "./helpers/db";
-import { ADMIN, listingInput, makeCategory, makeVisibleListing, NOW, sessionInput } from "./helpers/fixtures";
+import { addEntitlement, ADMIN, listingInput, makeAdmin, makeCategory, makeVisibleListing, NOW, sessionInput } from "./helpers/fixtures";
 
 const request = vi.hoisted(() => ({ db: undefined as unknown, revalidatePath: vi.fn() }));
 vi.mock("@/lib/page", async (importOriginal) => ({
@@ -52,7 +52,7 @@ function scheduleForm(listingId: string, version: number, entries: [string, stri
 }
 
 async function flash(form: FormData) {
-  return changeCampScheduleAction(form).then(
+  return changeCampScheduleAction({ year: 2027 }, form).then(
     () => { throw new Error("Expected an admin redirect"); },
     (error: Error) => {
       if (!error.message.startsWith("/admin/calendar?")) throw error;
@@ -60,6 +60,31 @@ async function flash(form: FormData) {
     },
   );
 }
+
+it("saves dates before approval, and publishes them only with the listing", async () => {
+  const { pool } = db;
+  const category = await makeCategory(pool, "Holiday programs");
+  await makeAdmin(pool);
+  const { listingId, revisionId } = await createListing(pool, "camp@example.test", listingInput(category, { sessions: [] }), NOW);
+  await addEntitlement(pool, listingId, "standard", 2026);
+  const edited = scheduleForm(listingId, 0, [["dates", "2027-01-18", "2027-01-20"]]);
+  const page = { listingId, pendingRevisionId: revisionId, returnTo: "/admin" };
+
+  await expect(changeCampScheduleAction(page, edited)).rejects.toThrow(
+    `/admin/listings/${listingId}?returnTo=%2Fadmin&ok=Holiday%20schedule%20saved%20for%20publication%20with%20the%20listing.`,
+  );
+  expect(await getPublicListing(pool, listingId, NOW)).toBeNull();
+  expect(await loadCampScheduleListings(pool)).toEqual([]);
+
+  await approveRevision(pool, ADMIN, revisionId, NOW, { freeMode: false });
+  expect((await getPublicListing(pool, listingId, NOW))?.campSchedule?.ranges).toEqual([
+    { kind: "dates", start: "2027-01-18", end: "2027-01-20" },
+  ]);
+  edited.set("version", "1");
+  edited.set("start", "2027-01-19");
+  await expect(changeCampScheduleAction(page, edited)).rejects.toThrow(/error=The%20listing/);
+  expect((await loadCampScheduleListings(pool))[0]?.version).toBe(1);
+});
 
 it("backfills a preexisting approved listing by seed owner and historical name", async () => {
   const migration = await readFile(path.join(MIGRATIONS_DIR, "0015_camp_schedules.sql"), "utf8");

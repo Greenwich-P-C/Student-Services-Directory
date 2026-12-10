@@ -472,6 +472,9 @@ html:has(.admin-toolbar) { scroll-padding-top: 124px; }
   margin-bottom: 16px;
 }
 .admin-context-banner.is-pending { border-color: var(--gold-border); background: var(--gold-soft); }
+.admin-camp-dates { margin-bottom: 16px; }
+.admin-camp-dates > summary { cursor: pointer; font-weight: 650; }
+.admin-camp-dates[open] > summary { margin-bottom: 12px; }
 html:has(.editor-save-bar) { scroll-padding-bottom: 108px; }
 .form:has(.editor-save-bar) :is(input, select, textarea, button, summary, a) { scroll-margin-bottom: 108px; }
 .editor-save-bar {

@@ -8,24 +8,26 @@ test("one admin edit updates the listing and both calendars", async ({ page, con
   await signInAs(context, "admin@example.test");
 
   try {
+    await page.goto(`/admin/listings/${id}`);
+    const editor = page.getByRole("form", { name: `Edit holiday schedule for ${name}` });
+    await editor.getByLabel("Provider schedule or booking link (optional)").fill("https://provider.example.test/camp");
+    await editor.getByRole("group", { name: "Add an entry" }).getByLabel("First day").fill("2027-01-12");
+    await editor.getByRole("group", { name: "Add an entry" }).getByLabel("Last day (optional for one day)").fill("2027-01-14");
+    await editor.getByRole("button", { name: "Add another entry" }).click();
+    const secondEntry = editor.getByRole("group", { name: "New entry 2" });
+    await secondEntry.getByLabel("Type").selectOption("closed");
+    await secondEntry.getByLabel("First day").fill("2027-01-11");
+    await capture(page, testInfo, "edit-camp-dates", "A volunteer sets the published dates from the listing editor", { fullPage: false });
+    await editor.getByRole("button", { name: "Save holiday schedule" }).click();
+    await expect(page.getByText("Holiday schedule updated.")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/admin/listings/${id}\\?ok=`));
+
     await page.goto("/admin/calendar");
     const chooser = page.getByRole("form", { name: "Choose a holiday listing" });
     await chooser.getByLabel("Listing").selectOption(id);
     await chooser.getByRole("button", { name: "Edit schedule" }).click();
-    const editor = page.getByRole("form", { name: `Edit holiday schedule for ${name}` });
-    await editor.getByLabel("Provider schedule or booking link (optional)").fill("https://provider.example.test/camp");
-    await editor.getByLabel("First day").fill("2027-01-12");
-    await editor.getByLabel("Last day (optional for one day)").fill("2027-01-14");
-    await capture(page, testInfo, "edit-camp-dates", "A volunteer sets the published dates for a holiday activity", { fullPage: false });
-    await editor.getByRole("button", { name: "Save holiday schedule" }).click();
-    await expect(page.getByText("Holiday schedule updated.")).toBeVisible();
     await expect(editor.locator('input[name="version"]')).toHaveValue("1");
-
     const newEntry = editor.getByRole("group", { name: "Add an entry" });
-    await newEntry.getByLabel("Type").selectOption("closed");
-    await newEntry.getByLabel("First day").fill("2027-01-11");
-    await editor.getByRole("button", { name: "Save holiday schedule" }).click();
-    await expect(editor.locator('input[name="version"]')).toHaveValue("2");
     const first = editor.getByRole("group", { name: "Entry 1", exact: true });
     await expect(first.getByLabel("First day")).toHaveValue("2027-01-11");
     await expect(first.getByLabel("Type")).toHaveValue("closed");
@@ -36,7 +38,7 @@ test("one admin edit updates the listing and both calendars", async ({ page, con
     await newEntry.getByLabel("First day").fill("2027-01-18");
     await newEntry.getByLabel("Last day (optional for one day)").fill("2027-01-29");
     await editor.getByRole("button", { name: "Save holiday schedule" }).click();
-    await expect(editor.locator('input[name="version"]')).toHaveValue("3");
+    await expect(editor.locator('input[name="version"]')).toHaveValue("2");
     await context.clearCookies();
 
     await page.goto(`/listings/${id}`);

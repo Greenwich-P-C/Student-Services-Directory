@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { adminSaveListingAction } from "@/app/actions/admin";
-import { AdminShell } from "@/components/admin-shell";
+import { adminSaveListingAction, changeCampScheduleAction } from "@/app/actions/admin";
+import { CampScheduleForm } from "@/components/admin-camp-schedule-editor";
+import { AdminShell, flashFrom } from "@/components/admin-shell";
 import { ListingEditor } from "@/components/listing-editor";
 import { listCategories } from "@/lib/admin/categories";
 import { getAdminListingForEdit } from "@/lib/admin/editor";
+import { getListingCampSchedule } from "@/lib/calendar/camp-store";
 import { isFreeListingsMode } from "@/lib/config";
 import { WWCC_CONDITION_TEXT } from "@/lib/copy";
 import { adminPageMetadata, requireAdminPage } from "@/lib/page";
@@ -40,11 +42,16 @@ export default async function AdminEditListingPage({
   if (!listing) notFound();
   const target = listing.pending ?? listing.live;
   if (!target) notFound();
+  const camp = await getListingCampSchedule(db, listing.listingId);
   const hasPending = Boolean(listing.pending);
   const returnTo = safeAdminReturnTo(query.returnTo);
   const backHref = returnTo ?? (hasPending ? "/admin" : "/admin/listings");
   const returnsToListings = backHref.startsWith("/admin/listings");
   const backLabel = returnsToListings ? "← Back to listings" : "← Back to approvals";
+  const flash = flashFrom(query);
+  const showCampDates = Boolean(camp.schedule || flash.ok || flash.error)
+    || categories.some(category => category.id === target.categoryId && category.name === "Holiday programs")
+    || target.sessions.some(session => session.period === "holidays" || session.period === "both");
 
   return (
     <AdminShell
@@ -52,6 +59,7 @@ export default async function AdminEditListingPage({
       isAdmin
       title={`Edit: ${target.name}`}
       pendingCount={pendingCount}
+      flash={flash}
       headerActions={
         <Link className="btn btn-secondary btn-small" href={backHref}>
           {backLabel}
@@ -71,6 +79,25 @@ export default async function AdminEditListingPage({
             : "Editing the live listing directly. Saving publishes your changes immediately."}
         </p>
       </div>
+
+      <details className="box admin-camp-dates" open={showCampDates}>
+        <summary>Holiday camp dates</summary>
+        <div className="stack">
+          <p className="hint">
+            {listing.live
+              ? "Saving these dates updates the approved listing, holiday timetable and monthly calendar."
+              : "Saved dates appear in the holiday timetable and monthly calendar when this listing is published."}
+          </p>
+          <CampScheduleForm
+            listing={{ id: listing.listingId, name: listing.live?.name ?? target.name, ...camp }}
+            action={changeCampScheduleAction.bind(null, {
+              listingId: listing.listingId,
+              returnTo,
+              pendingRevisionId: listing.live ? undefined : listing.pending?.id,
+            })}
+          />
+        </div>
+      </details>
 
       <ListingEditor
         listingId={listing.listingId}
