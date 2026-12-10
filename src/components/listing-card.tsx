@@ -118,6 +118,11 @@ function formatListingName(name: string) {
 const CAMP_DATE_PREVIEW_LIMIT = 3;
 const CAMP_NOTE_PREVIEW_LIMIT = 2;
 
+/** Rows to show on a browse card: all of them when hiding the rest would hide only one. */
+function campRowPreviewCount(total: number): number {
+  return total <= CAMP_DATE_PREVIEW_LIMIT + 1 ? total : CAMP_DATE_PREVIEW_LIMIT;
+}
+
 export function ListingCard({
   listing,
   filters,
@@ -164,19 +169,21 @@ export function ListingCard({
       : "(max-width: 767px) calc(100vw - 34px), (max-width: 1199px) calc(50vw - 32px), 495px";
   const eagerBanner = priority || detailed;
   const detailHref = back && back !== "/" ? `/listings/${listing.id}?from=${encodeURIComponent(back)}` : `/listings/${listing.id}`;
+  const camp = upcomingCampDates(listing.campSchedule, today, { weekdays: filters.period === "holidays" });
+  const campRows = detailed ? camp?.rows : camp?.rows.slice(0, campRowPreviewCount(camp.rows.length));
+  const campNotes = detailed ? camp?.notes : camp?.notes.slice(0, CAMP_NOTE_PREVIEW_LIMIT);
+  const hasMoreCampInfo = !detailed && camp && (
+    camp.rows.length > (campRows?.length ?? 0) || camp.notes.length > CAMP_NOTE_PREVIEW_LIMIT
+  );
   const sessions = listing.sessions
     .map((session) => ({
       session,
       when: sessionWhen(listing, session, { omitMissing: true }),
       location: session.location === UNSTATED_SAMPLE_VENUE ? "" : session.location,
     }))
-    .filter(({ session, when, location }) => when || location || session.period || session.transport !== "none");
-  const camp = upcomingCampDates(listing.campSchedule, today, { weekdays: filters.period === "holidays" });
-  const campLabels = detailed ? camp?.labels : camp?.labels.slice(0, CAMP_DATE_PREVIEW_LIMIT);
-  const campNotes = detailed ? camp?.notes : camp?.notes.slice(0, CAMP_NOTE_PREVIEW_LIMIT);
-  const hasMoreCampInfo = !detailed && camp && (
-    camp.labels.length > CAMP_DATE_PREVIEW_LIMIT || camp.notes.length > CAMP_NOTE_PREVIEW_LIMIT
-  );
+    // A row that only says "School holidays" repeats what the camp dates already show.
+    .filter(({ session, when, location }) =>
+      when || location || session.transport !== "none" || (session.period && !camp));
   const registration = listing.registration;
   const status = registration ? registrationStatus(registration, today) : null;
   const phoneHref = listing.contactPhone ? `tel:${listing.contactPhone.replace(/[^\d+]/g, "")}` : null;
@@ -316,9 +323,20 @@ export function ListingCard({
         {camp && (
           <div className="camp-dates" aria-label="Upcoming camp dates" role="group">
             <div className="camp-date-label"><DirectoryIcon name="calendar" /> Camp dates</div>
-            {campLabels?.length ? (
+            {camp.venue && (
+              <div className="camp-venue">
+                <DirectoryIcon name="pin" />
+                <span>{isMappableVenue(camp.venue) ? <MapLink location={camp.venue} /> : camp.venue}</span>
+              </div>
+            )}
+            {campRows?.length ? (
               <ul>
-                {campLabels.map((label) => <li key={label}>{label}</li>)}
+                {campRows.map(({ date, extras }) => (
+                  <li key={[date, ...extras].join(" · ")}>
+                    <strong>{date}</strong>
+                    {extras.map((extra) => <span key={extra}> · {extra}</span>)}
+                  </li>
+                ))}
               </ul>
             ) : null}
             {campNotes?.map((note) => <span key={note}>{note}</span>)}
