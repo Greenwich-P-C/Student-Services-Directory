@@ -30,6 +30,40 @@ it("drops completed camp dates at Sydney midnight and keeps the closure note thr
   expect(dates("2027-02-02T13:00:00Z")).toBeUndefined();
 });
 
+it("names a shared camp venue once and keeps each program with its dates", () => {
+  const now = new Date("2026-12-10T00:00:00Z");
+  const venue = "North Sydney Indoor Sports Centre, Level 5, 36 Hume Street, Crows Nest";
+  const programs = upcomingCampDates({ kind: "camp", hours: "Care from 7:45 am", ranges: [
+    { start: "2027-01-11", end: "2027-01-13", kind: "dates", venue, detail: "Hoops Camp (8:30 am–3:30 pm)" },
+    { start: "2027-01-14", end: "2027-01-15", kind: "dates", venue, detail: "Level Up (9 am–3:30 pm)" },
+    { start: "2027-01-18", end: "2027-01-29", kind: "window", venue, detail: "More dates soon" },
+  ] }, now);
+  expect(programs).toMatchObject({
+    venue,
+    rows: [
+      { date: "11–13 Jan", extras: ["Hoops Camp (8:30 am–3:30 pm)"] },
+      { date: "14–15 Jan", extras: ["Level Up (9 am–3:30 pm)"] },
+      { date: "Published window: 18–29 Jan", extras: [] },
+    ],
+    notes: ["More dates soon", "Care from 7:45 am"],
+  });
+
+  const repeated = upcomingCampDates({ kind: "camp", ranges: [
+    { start: "2027-01-05", end: "2027-01-07", kind: "dates", venue: "Gore Hill Oval, St Leonards", detail: "Full day" },
+    { start: "2027-01-12", end: "2027-01-14", kind: "dates", venue: "Pottery Green Oval, Lane Cove", detail: "Full day" },
+  ] }, now);
+  expect(repeated?.venue).toBeUndefined();
+  expect(repeated?.labels).toEqual(["5–7 Jan · Gore Hill Oval, St Leonards", "12–14 Jan · Pottery Green Oval, Lane Cove"]);
+  expect(repeated?.notes).toEqual(["Full day"]);
+
+  // Rows that only read the same once joined stay separate.
+  const lookalikes = upcomingCampDates({ kind: "camp", ranges: [
+    { start: "2027-01-05", end: "2027-01-05", kind: "dates", venue: "Main Hall · Court 2", detail: "Skills" },
+    { start: "2027-01-05", end: "2027-01-05", kind: "dates", venue: "Main Hall", detail: "Court 2 · Skills" },
+  ] }, now);
+  expect(lookalikes?.rows).toHaveLength(2);
+});
+
 const sampleListing = (overrides: Partial<PublicListing> = {}): PublicListing => ({
   id: "11111111-1111-4111-8111-111111111111",
   name: "Kids! Multi-Sport Academy",

@@ -1,5 +1,77 @@
 import { expect, test } from "@playwright/test";
+import { UNSTATED_SAMPLE_VENUE } from "../src/lib/listings/session-location";
 import { capture, db, listingIdByName, signInAs } from "./helpers";
+
+test("camp cards name a shared venue once and keep each program with its dates", async ({ page, context }, testInfo) => {
+  const name = "Appointment Plain Tutor";
+  const id = await listingIdByName(name);
+  const venue = "Example Sports Centre, 1 Test Street, Testville NSW 2000";
+  const entries = [
+    ["2027-01-11", "2027-01-13", "Hoops Camp (8:30 am–3:30 pm)"],
+    ["2027-01-14", "2027-01-15", "Level Up (9 am–3:30 pm)"],
+    ["2027-01-18", "2027-01-20", "Hoops Camp (8:30 am–3:30 pm)"],
+    ["2027-01-27", "2027-01-29", "Hoops Camp and Girls Got Game (8:30 am–3:30 pm)"],
+  ] as const;
+  const { rows: original } = await db().query<{ id: string; location: string; period: string | null }>(
+    `SELECT s.id, s.location, s.period FROM sessions s JOIN listings l ON l.live_revision_id = s.revision_id WHERE l.id = $1`,
+    [id],
+  );
+  const { rows: [revision] } = await db().query<{ id: string; by_appointment: boolean }>(
+    "SELECT r.id, r.by_appointment FROM listing_revisions r JOIN listings l ON r.id = l.live_revision_id WHERE l.id = $1",
+    [id],
+  );
+  const { rowCount: existingSchedules } = await db().query("SELECT 1 FROM listing_camp_schedules WHERE listing_id = $1", [id]);
+  expect(existingSchedules).toBe(0);
+
+  try {
+    // Leave only a "School holidays" session, which the camp dates make redundant.
+    // "By appointment" would give that row its own content, so switch it off for this check.
+    await db().query(
+      "UPDATE sessions SET location = $1, period = 'holidays' WHERE id = ANY($2::uuid[])",
+      [UNSTATED_SAMPLE_VENUE, original.map(row => row.id)],
+    );
+    await db().query("UPDATE listing_revisions SET by_appointment = false WHERE id = $1", [revision!.id]);
+    await signInAs(context, "admin@example.test");
+    await page.goto(`/admin/listings/${id}`);
+    const editor = page.getByRole("form", { name: `Edit holiday schedule for ${name}` });
+    for (const [index, [start, end, detail]] of entries.entries()) {
+      if (index) await editor.getByRole("button", { name: "Add another entry" }).click();
+      const entry = editor.getByRole("group", { name: index ? `New entry ${index + 1}` : "Add an entry" });
+      await entry.getByLabel("First day").fill(start);
+      await entry.getByLabel("Last day (optional for one day)").fill(end);
+      await entry.getByLabel("Venue (optional)").fill(venue);
+      await entry.getByLabel("Activity or note (optional)").fill(detail);
+    }
+    await editor.getByRole("button", { name: "Save holiday schedule" }).click();
+    await expect(page.getByText("Holiday schedule updated.")).toBeVisible();
+    await context.clearCookies();
+
+    await page.goto("/?period=holidays");
+    const card = page.getByRole("article", { name });
+    const camp = card.getByRole("group", { name: "Upcoming camp dates" });
+    await expect(camp.locator(".camp-venue")).toHaveCount(1);
+    await expect(camp.locator(".camp-venue")).toContainText(venue);
+    const rows = camp.getByRole("listitem");
+    await expect(rows).toHaveText([
+      /Mon 11 – Wed 13 Jan · Hoops Camp/,
+      /Thu 14 – Fri 15 Jan · Level Up/,
+      /Mon 18 – Wed 20 Jan · Hoops Camp/,
+      /Wed 27 – Fri 29 Jan · Hoops Camp and Girls Got Game/,
+    ]);
+    await expect(rows.filter({ hasText: "Test Street" })).toHaveCount(0);
+    await expect(camp.getByRole("link", { name: /See all camp dates/ })).toHaveCount(0);
+    await expect(card.getByRole("list", { name: "Sessions" })).toHaveCount(0);
+    await card.scrollIntoViewIfNeeded();
+    await capture(page, testInfo, "camp-card", "A camp card names the venue once and lists each program beside its dates", { fullPage: false });
+  } finally {
+    // The schedule did not exist before this test, so removing it restores the fixture.
+    await db().query("DELETE FROM listing_camp_schedules WHERE listing_id = $1", [id]);
+    await db().query("UPDATE listing_revisions SET by_appointment = $2 WHERE id = $1", [revision!.id, revision!.by_appointment]);
+    for (const row of original) {
+      await db().query("UPDATE sessions SET location = $1, period = $2 WHERE id = $3", [row.location, row.period, row.id]);
+    }
+  }
+});
 
 test("one admin edit updates the listing and both calendars", async ({ page, context }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Schedule persistence is independent of viewport");
