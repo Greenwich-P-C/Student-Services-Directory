@@ -183,7 +183,8 @@ export function ListingCard({
     }))
     // A row that only says "School holidays" repeats what the camp dates already show.
     .filter(({ session, when, location }) =>
-      when || location || session.transport !== "none" || (session.period && !camp));
+      when || location || session.transport !== "none" ||
+      (session.period && !(session.period === "holidays" && camp?.rows.length)));
   const registration = listing.registration;
   const status = registration ? registrationStatus(registration, today) : null;
   const phoneHref = listing.contactPhone ? `tel:${listing.contactPhone.replace(/[^\d+]/g, "")}` : null;
@@ -332,9 +333,9 @@ export function ListingCard({
             {campRows?.length ? (
               <ul>
                 {campRows.map(({ date, extras }) => (
-                  <li key={[date, ...extras].join(" · ")}>
+                  <li key={JSON.stringify([date, ...extras])}>
                     <strong>{date}</strong>
-                    {extras.map((extra) => <span key={extra}> · {extra}</span>)}
+                    {extras.map((extra, index) => <span key={index}> · {extra}</span>)}
                   </li>
                 ))}
               </ul>

@@ -62,8 +62,9 @@ export function upcomingCampDates(
     const date = kind === "window" ? `Published window: ${span}` : span;
     const inlineDetail = kind === "dates" && detail !== sharedDetail ? detail : undefined;
     const extras = [venue ? undefined : range.venue, inlineDetail].filter((part): part is string => Boolean(part));
-    const label = [date, ...extras].join(" · ");
-    if (!rows.has(label)) rows.set(label, { date, extras });
+    // Key on the parts, not the joined text, so "A · B" + "C" stays apart from "A" + "B · C".
+    const key = JSON.stringify([date, ...extras]);
+    if (!rows.has(key)) rows.set(key, { date, extras });
     if (detail && kind === "window") notes.add(detail);
   }
   if (sharedDetail) notes.add(sharedDetail);
@@ -81,7 +82,7 @@ export function upcomingCampDates(
     linkLabel: schedule.linkLabel,
     venue: rows.size ? venue : undefined,
     rows: [...rows.values()],
-    labels: [...rows.keys()],
+    labels: [...rows.values()].map(({ date, extras }) => [date, ...extras].join(" · ")),
     notes: [...notes],
   };
 }

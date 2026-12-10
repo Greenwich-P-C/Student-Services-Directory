@@ -55,6 +55,13 @@ it("names a shared camp venue once and keeps each program with its dates", () =>
   expect(repeated?.venue).toBeUndefined();
   expect(repeated?.labels).toEqual(["5–7 Jan · Gore Hill Oval, St Leonards", "12–14 Jan · Pottery Green Oval, Lane Cove"]);
   expect(repeated?.notes).toEqual(["Full day"]);
+
+  // Rows that only read the same once joined stay separate.
+  const lookalikes = upcomingCampDates({ kind: "camp", ranges: [
+    { start: "2027-01-05", end: "2027-01-05", kind: "dates", venue: "Main Hall · Court 2", detail: "Skills" },
+    { start: "2027-01-05", end: "2027-01-05", kind: "dates", venue: "Main Hall", detail: "Court 2 · Skills" },
+  ] }, now);
+  expect(lookalikes?.rows).toHaveLength(2);
 });
 
 const sampleListing = (overrides: Partial<PublicListing> = {}): PublicListing => ({

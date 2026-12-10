@@ -12,24 +12,26 @@ test("camp cards name a shared venue once and keep each program with its dates",
     ["2027-01-18", "2027-01-20", "Hoops Camp (8:30 am–3:30 pm)"],
     ["2027-01-27", "2027-01-29", "Hoops Camp and Girls Got Game (8:30 am–3:30 pm)"],
   ] as const;
-  // Leave only a "School holidays" session, which the camp dates make redundant.
   const { rows: original } = await db().query<{ id: string; location: string; period: string | null }>(
     `SELECT s.id, s.location, s.period FROM sessions s JOIN listings l ON l.live_revision_id = s.revision_id WHERE l.id = $1`,
     [id],
   );
-  await db().query(
-    "UPDATE sessions SET location = $1, period = 'holidays' WHERE id = ANY($2::uuid[])",
-    [UNSTATED_SAMPLE_VENUE, original.map(row => row.id)],
+  const { rows: [revision] } = await db().query<{ id: string; by_appointment: boolean }>(
+    "SELECT r.id, r.by_appointment FROM listing_revisions r JOIN listings l ON r.id = l.live_revision_id WHERE l.id = $1",
+    [id],
   );
-  // "By appointment" would give the row its own content, so switch it off for this check.
-  const setByAppointment = (value: boolean) => db().query(
-    `UPDATE listing_revisions r SET by_appointment = $2 FROM listings l WHERE l.id = $1 AND r.id = l.live_revision_id`,
-    [id, value],
-  );
-  await setByAppointment(false);
-  await signInAs(context, "admin@example.test");
+  const { rowCount: existingSchedules } = await db().query("SELECT 1 FROM listing_camp_schedules WHERE listing_id = $1", [id]);
+  expect(existingSchedules).toBe(0);
 
   try {
+    // Leave only a "School holidays" session, which the camp dates make redundant.
+    // "By appointment" would give that row its own content, so switch it off for this check.
+    await db().query(
+      "UPDATE sessions SET location = $1, period = 'holidays' WHERE id = ANY($2::uuid[])",
+      [UNSTATED_SAMPLE_VENUE, original.map(row => row.id)],
+    );
+    await db().query("UPDATE listing_revisions SET by_appointment = false WHERE id = $1", [revision!.id]);
+    await signInAs(context, "admin@example.test");
     await page.goto(`/admin/listings/${id}`);
     const editor = page.getByRole("form", { name: `Edit holiday schedule for ${name}` });
     for (const [index, [start, end, detail]] of entries.entries()) {
@@ -62,8 +64,9 @@ test("camp cards name a shared venue once and keep each program with its dates",
     await card.scrollIntoViewIfNeeded();
     await capture(page, testInfo, "camp-card", "A camp card names the venue once and lists each program beside its dates", { fullPage: false });
   } finally {
+    // The schedule did not exist before this test, so removing it restores the fixture.
     await db().query("DELETE FROM listing_camp_schedules WHERE listing_id = $1", [id]);
-    await setByAppointment(true);
+    await db().query("UPDATE listing_revisions SET by_appointment = $2 WHERE id = $1", [revision!.id, revision!.by_appointment]);
     for (const row of original) {
       await db().query("UPDATE sessions SET location = $1, period = $2 WHERE id = $3", [row.location, row.period, row.id]);
     }
